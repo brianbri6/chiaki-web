@@ -217,7 +217,8 @@ When they appear:
 | Touchpad Only | Just a full-size touchpad, like Android's *Touchpad Only* |
 | Off | Never |
 
-During a stream, tap an empty area to open the menu. Its **On-Screen Controls** and **Touchpad Only**
+During a stream, tap an empty area to open the menu. Its **PS** button acts like the controller's
+PS button: a tap is a short press (Control Center) and holding it is a long press (Home). Its **On-Screen Controls** and **Touchpad Only**
 buttons toggle them for that page.
 
 ## Switching quality during a stream

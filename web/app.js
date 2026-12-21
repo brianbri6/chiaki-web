@@ -19,8 +19,21 @@ function toast(msg, ms = 3500) {
 const VIEWS = ['setup-view', 'login-view', 'home-view', 'settings-view', 'stream-view'];
 function show(view) { for (const v of VIEWS) $(v).hidden = v !== view; }
 
+// Centred loading spinner while a menu waits on the server (shown only if it takes >200 ms)
+const busy = {
+  n: 0, timer: null,
+  start() { if (this.n++ === 0) this.timer = setTimeout(() => { $('busy').hidden = false; }, 200); },
+  end() { if (--this.n <= 0) { this.n = 0; clearTimeout(this.timer); $('busy').hidden = true; } },
+};
+
 async function api(path, opts = {}) {
+  const quiet = !!opts.quiet;
   const init = { credentials: 'same-origin', ...opts };
+  delete init.quiet;
+  if (!quiet) busy.start();
+  try { return await apiFetch(path, opts, init); } finally { if (!quiet) busy.end(); }
+}
+async function apiFetch(path, opts, init) {
   if (opts.json !== undefined) {
     init.method = init.method || 'POST';
     init.headers = { 'Content-Type': 'application/json' };
@@ -84,8 +97,8 @@ async function loadConsoles() {
   if (!r.ok) return;
   state.consoles = r.consoles; state.network = r.network; state.busy = r.busy; state.hiddenMacs = r.hidden || [];
 }
-async function loadDiscovered() {
-  const r = await api('/api/discover').catch(() => ({}));
+async function loadDiscovered(quiet = false) {
+  const r = await api('/api/discover', { quiet }).catch(() => ({}));
   state.discovered = r.ok ? r.hosts.filter((x) => !x.registered && !x.hidden) : [];
   state.hiddenFound = r.ok ? r.hosts.filter((x) => x.hidden) : [];
 }
@@ -94,7 +107,7 @@ async function goHome() {
   show('home-view');
   await loadConsoles();
   renderHome();
-  loadDiscovered().then(() => { if (!$('home-view').hidden) renderHome(); });
+  loadDiscovered(true).then(() => { if (!$('home-view').hidden) renderHome(); });
   const auto = state.consoles.find((c) => c.auto_connect);
   if (auto && !state.autoConnected && auto.state === 'ready') { state.autoConnected = true; startStream(auto.id); }
 }
@@ -273,7 +286,7 @@ async function exportSettings() {
 async function refreshAfterChange() {
   await loadConsoles();
   if (!$('settings-view').hidden) settingsUI?.show('Consoles'); else renderHome();
-  loadDiscovered().then(() => { if (!$('home-view').hidden) renderHome(); });
+  loadDiscovered(true).then(() => { if (!$('home-view').hidden) renderHome(); });
 }
 
 // ------------------------------------------------------------------ settings view
@@ -457,6 +470,7 @@ const input = {
   mouse: { active: false, x: 0, y: 0, click: false },
   lastSent: '',
   comboWasDown: false,
+  virtual: 0, // on-screen buttons outside the touch controls (stream menu PS button)
 };
 
 // ---- which controller drives the PS5
@@ -640,6 +654,7 @@ function sendPad() {
   if (s.mouseTouchpad && touch.mode === 'off' && input.mouse.active && !p.touches[0].active)
     p.touches = [{ active: true, x: input.mouse.x, y: input.mouse.y }, p.touches[1]];
   if (input.mouse.click) p.buttons |= BTN.TOUCHPAD;
+  p.buttons |= input.virtual;
 
   // Stream menu shortcut (chiaki-ng's L1+R1+L3+R3 by default)
   const combo = comboMask(s);
@@ -885,8 +900,7 @@ class StreamSession {
     this.profile = profile;
     this.codec = await resolveCodec(profile.codec);
     buildProfileMenu(profile);
-    if (old && !old.firstFrame) setStatus(`${reason || 'Switching'} to ${profileLabel(profile)}…`);
-    setStatus(`${reason || 'Switching'} to ${profileLabel(profile)}…`, true);
+    setStatus(`${reason || 'Switching'} to ${profileLabel(profile)}…`);
     input.hid?.resetEffects();
     stopGamepadRumble();
     await this.closeConn(old);
@@ -901,7 +915,7 @@ class StreamSession {
       ok = await this.connect();
       if (ok) break;
       const why = this.conn.quit?.reason || 'no answer';
-      setStatus(`PS5 not ready (${why}), retrying…`, true);
+      setStatus(`PS5 not ready (${why}), retrying…`);
       await this.closeConn(this.conn);
     }
     this.switching = false;
@@ -930,7 +944,7 @@ class StreamSession {
       case 'connected':
         c.connected = true;
         input.lastSent = ''; sendPad();
-        if (!videoEnabled()) { this.firstFrameShown(c); setStatus(`${s.audioVideo === 'neither' ? 'Audio and video' : 'Video'} disabled (Settings → General)`); }
+        if (!videoEnabled()) { this.firstFrameShown(c); setStatus(`${s.audioVideo === 'neither' ? 'Audio and video' : 'Video'} disabled (Settings → General)`, { spinner: false }); }
         break;
       case 'audio_header': if (audioEnabled()) this.configureAudio(c, ev); break;
       case 'login_pin': {
@@ -1137,7 +1151,7 @@ class StreamSession {
       if (action === 'cancel' || !action) return;
     }
     this.closedByUser = true;
-    setStatus('Disconnecting…', true);
+    setStatus('Disconnecting…');
     await this.closeConn(this.conn, action === 'sleep' ? 'sleep' : 'stop');
     this.end();
   }
@@ -1161,22 +1175,36 @@ class StreamSession {
     updateTouchControls();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     goHome();
-    if (this.quitReason && (this.quitError || !this.closedByUser)) toast(`Disconnected: ${this.quitReason}`, 6000);
+    if (this.quitReason && (this.quitError || !this.closedByUser)) notice(this.quitReason, 7000);
+    else if (this.closedByUser) notice('Disconnected', 1800, false);
   }
 }
 
-// status: centred while connecting; a small chip over the held frame while switching
-function setStatus(text, chip = false) {
+// Connection status: always in the middle of the screen, over the held frame
+// while switching; with a spinner unless it's a steady state message.
+function setStatus(text, { spinner = true } = {}) {
   const el = $('stream-status');
   el.hidden = !text;
-  el.textContent = text || '';
-  el.classList.toggle('chip-status', !!chip);
+  el.replaceChildren(...(text ? [spinner ? h('span', { class: 'spinner' }) : null, h('span', {}, text)].filter(Boolean) : []));
 }
+
+// Centred notice (used after a stream ends): tap or wait to dismiss
+function notice(text, ms = 5000, isError = true) {
+  const el = $('notice');
+  el.replaceChildren(...[h('b', {}, isError ? 'Disconnected' : text), isError ? h('span', {}, text) : null].filter(Boolean));
+  el.classList.toggle('ok', !isError);
+  el.hidden = false;
+  clearTimeout(notice.t);
+  notice.t = setTimeout(() => { el.hidden = true; }, ms);
+}
+$('notice').addEventListener('click', () => { $('notice').hidden = true; });
 
 async function startStream(consoleId) {
   if (!('VideoDecoder' in window)) { toast('This browser has no WebCodecs. Use Chrome, Edge, or the Quest browser over HTTPS.', 8000); return; }
   if (session) return;
   if (audioEnabled()) audioOut.ensure().catch(() => {}); // inside the click: allowed to start audio
+  busy.start(); // spinner until the stream screen (with its own centred status) is up
+  try {
   if (hapticsWanted()) {
     const ok = await ensureHaptics(false);
     if (!ok && (await DualSenseHapticsAudio.permissionState()) !== 'granted' && !hapticsHintShown) {
@@ -1186,6 +1214,7 @@ async function startStream(consoleId) {
   }
   const profile = activeProfile();
   session = new StreamSession(consoleId, profile, await resolveCodec(profile.codec));
+  } finally { busy.end(); }
   await session.start();
 }
 
@@ -1242,7 +1271,24 @@ function toggleFullscreen(force) {
 function toggleMenu() { $('toolbar').classList.toggle('pinned'); pokeToolbar(); }
 
 $('disconnect-btn').addEventListener('click', () => session?.stop());
-$('ps-btn').addEventListener('click', () => session?.sendJson({ cmd: 'home' }));
+// On-screen PS button = the controller's PS button: down while pressed, up on release
+// (short press opens the Control Center, hold goes Home, like on the pad).
+// Held for at least 100 ms so a quick tap always registers.
+{
+  const ps = $('ps-btn');
+  let downAt = 0, releaseTimer = null;
+  const down = (e) => { e.preventDefault(); clearTimeout(releaseTimer); ps.setPointerCapture?.(e.pointerId); downAt = performance.now(); input.virtual |= BTN.PS; ps.classList.add('held'); sendPad(); };
+  const up = () => {
+    if (!(input.virtual & BTN.PS)) return;
+    const wait = Math.max(0, 100 - (performance.now() - downAt));
+    releaseTimer = setTimeout(() => { input.virtual &= ~BTN.PS; ps.classList.remove('held'); sendPad(); }, wait);
+  };
+  ps.addEventListener('pointerdown', down);
+  ps.addEventListener('pointerup', up);
+  ps.addEventListener('pointercancel', up);
+  ps.addEventListener('lostpointercapture', up);
+  ps.addEventListener('contextmenu', (e) => e.preventDefault());
+}
 $('fullscreen-btn').addEventListener('click', () => toggleFullscreen());
 $('video').addEventListener('dblclick', () => { if (s.dblClickFullscreen) toggleFullscreen(); });
 $('stats-btn').addEventListener('click', () => { $('stats').hidden = !$('stats').hidden; });
