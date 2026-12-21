@@ -10,11 +10,16 @@
 {
 	# Don't try to install the local CA into this server's own trust store
 	skip_install_trust
+	# Ports are chosen by setup.sh: 443 if free (else 8443, 9443, ...), and
+	# port 80 only if nothing else is using it.
+	http_port __HTTP_PORT__
+	https_port __HTTPS_PORT__
+	__REDIRECTS__
 }
 
 __ADDRESSES__ {
 	tls internal
-	reverse_proxy 127.0.0.1:8080 {
+	reverse_proxy 127.0.0.1:__BACKEND_PORT__ {
 		flush_interval -1
 	}
 	header {

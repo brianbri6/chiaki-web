@@ -26,16 +26,6 @@ else
   git clone --depth 1 --branch "$BRANCH" "$REPO" "$SRC"
 fi
 
-# keep an existing config (password + PS5 registration) across updates
-CFG=/opt/chiaki-web/server/config.json
-[ -f "$CFG" ] && cp -p "$CFG" /tmp/chiaki-web-config.json
-
+# config.json (password, consoles) lives in /opt/chiaki-web/server and is never
+# overwritten: the repo doesn't contain one, and setup.sh only updates its port.
 bash "$SRC/deploy/setup.sh"
-
-if [ -f /tmp/chiaki-web-config.json ]; then
-  cp -p /tmp/chiaki-web-config.json "$CFG"
-  chown chiaki-web:chiaki-web "$CFG"
-  rm -f /tmp/chiaki-web-config.json
-  systemctl restart chiaki-web
-  echo "==> Existing config kept (password, consoles); service restarted."
-fi

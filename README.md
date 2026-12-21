@@ -23,7 +23,8 @@ Requirements:
 curl -fsSL https://raw.githubusercontent.com/brianbri6/chiaki-web/main/install.sh | sudo bash
 ```
 
-Then open `https://<server IP>`. Everything else happens in the browser:
+Then open the address the installer prints: `https://<server IP>`, or `https://<server IP>:8443` if port 443
+was already taken. Everything else happens in the browser:
 
 1. **Create the password.** The first visit asks for it. Whoever reaches the page first sets it,
    so do this right after installing.
@@ -46,6 +47,10 @@ Notes:
 - **Updating:** run the same `curl … | sudo bash` line again. Your password and consoles are kept.
 - **Back up or move:** Settings → Config → *Export settings to file* saves your consoles and this
   browser's settings as JSON. It contains the pairing keys, so keep it private.
+- **Ports:** the installer uses HTTPS on 443 if it's free, otherwise the first free one of 8443, 9443,
+  10443 and so on. If another program owns port 80, Caddy stays off it and the http→https redirect is
+  turned off; nothing else needs port 80. The internal backend uses 127.0.0.1:8080, or 18080 if 8080 is
+  taken. To force a port, run `CHIAKI_WEB_HTTPS_PORT=9443 curl … | sudo -E bash`.
 - **CLI fallbacks still work:** `node /opt/chiaki-web/server/server.js set-password` and `… register --host …`.
 
 ## Settings
