@@ -37,5 +37,5 @@ if [ -f /tmp/chiaki-web-config.json ]; then
   chown chiaki-web:chiaki-web "$CFG"
   rm -f /tmp/chiaki-web-config.json
   systemctl restart chiaki-web
-  echo "==> Existing config kept; service restarted."
+  echo "==> Existing config kept (password, consoles); service restarted."
 fi

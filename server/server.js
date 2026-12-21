@@ -1,21 +1,40 @@
 #!/usr/bin/env node
 // chiaki-web relay: serves the web client, authenticates it, and bridges one
-// WebSocket session to one chiaki-webd process talking to the PS5 on the LAN.
+// WebSocket session to one chiaki-webd process talking to a PS5 on the LAN.
 //
-//   node server.js                    run the server (reads config.json)
-//   node server.js set-password       set the web login password
-//   node server.js register --host 192.168.1.50 --account-id <base64> --pin 12345678
+// Everything is set up from the browser (first visit creates the password).
+// CLI fallbacks:
+//   node server.js set-password
+//   node server.js register --host 192.168.1.50 --account-id <base64> --pin 12345678 [--console-pin 1234]
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { WebSocketServer } = require('ws');
+const { parseChiakiNgExport } = require('./chiaki-ini');
 
 const CONFIG_PATH = process.env.CHIAKI_WEB_CONFIG || path.join(__dirname, 'config.json');
 const WEB_ROOT = path.join(__dirname, '..', 'web');
+const HEX32 = /^[0-9a-f]{32}$/;
+const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+
+// PS Remote Play app OAuth client, as used by chiaki-ng's "PSN Login"
+const PSN = {
+  CLIENT_ID: 'ba495a24-818c-472b-b12d-ff231c1b5745',
+  CLIENT_SECRET: 'mvaiZkRsAsI1IBkY',
+  TOKEN_URL: 'https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/token',
+  REDIRECT: 'https://remoteplay.dl.playstation.net/remoteplay/redirect',
+  SCOPE: 'psn:clientapp referenceDataService:countryConfig.read pushNotification:webSocket.desktop.connect sessionManager:remotePlaySession.system.update',
+};
+PSN.LOGIN_URL = 'https://auth.api.sonyentertainmentnetwork.com/2.0/oauth/authorize?service_entity=urn:service-entity:psn'
+  + `&response_type=code&client_id=${PSN.CLIENT_ID}&redirect_uri=${PSN.REDIRECT}&scope=${encodeURIComponent(PSN.SCOPE)}`
+  + '&request_locale=en_US&ui=pr&service_logo=ps&layout_type=popup&smcid=remoteplay&prompt=always&PlatformPrivacyWs1=minimal&';
+
+// ------------------------------------------------------------------ config
 
 function loadConfig() {
   const defaults = {
@@ -23,57 +42,46 @@ function loadConfig() {
     listen_port: 8080,
     webd_path: path.join(__dirname, '..', 'streamer', 'chiaki-webd'),
     password_hash: null,
-    ps5: { host: null, regist_key: null, morning: null, nickname: null },
+    psn_account_id: null,
+    verbose_logging: false,
+    consoles: [],
   };
-  if (!fs.existsSync(CONFIG_PATH)) return defaults;
-  const c = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-  return { ...defaults, ...c, ps5: { ...defaults.ps5, ...(c.ps5 || {}) } };
+  let c = {};
+  if (fs.existsSync(CONFIG_PATH)) c = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+  const cfg = { ...defaults, ...c };
+  // migrate the single-console layout from v0.1
+  if (c.ps5 && c.ps5.regist_key && !cfg.consoles.length) {
+    cfg.consoles.push(makeConsole({ ...c.ps5 }));
+  }
+  delete cfg.ps5;
+  return cfg;
 }
 function saveConfig(c) {
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
+  const tmp = CONFIG_PATH + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, CONFIG_PATH);
 }
-
-// ------------------------------------------------------------------ CLI modes
-
-function argValue(name) {
-  const i = process.argv.indexOf(name);
-  return i > 0 ? process.argv[i + 1] : undefined;
+function makeConsole(o) {
+  return {
+    id: o.mac ? o.mac.replace(/:/g, '').toLowerCase() : crypto.randomBytes(6).toString('hex'),
+    nickname: o.nickname || 'PS5',
+    host: o.host || null,
+    mac: o.mac ? o.mac.replace(/:/g, '').toLowerCase() : null,
+    regist_key: o.regist_key,
+    morning: o.morning,
+    console_pin: /^\d{4}$/.test(o.console_pin || '') ? o.console_pin : '',
+    auto_connect: !!o.auto_connect,
+  };
 }
-
-async function cliSetPassword() {
-  const readline = require('readline');
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const ask = (q) => new Promise((r) => rl.question(q, r));
-  const pw = await ask('New web password (min 10 chars): ');
-  rl.close();
-  if (!pw || pw.length < 10) { console.error('Too short.'); process.exit(1); }
-  const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(pw, salt, 32);
-  const c = loadConfig();
-  c.password_hash = `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
-  saveConfig(c);
-  console.log('Password saved to', CONFIG_PATH);
+// Add or replace (same MAC = same console, re-paired)
+function upsertConsole(cfg, con) {
+  const i = cfg.consoles.findIndex((c) => c.id === con.id);
+  if (i >= 0) cfg.consoles[i] = { ...cfg.consoles[i], ...con };
+  else cfg.consoles.push(con);
 }
-
-function cliRegister() {
-  const host = argValue('--host'), account = argValue('--account-id'), pin = argValue('--pin');
-  if (!host || !account || !pin) {
-    console.error('usage: node server.js register --host <PS5 IP> --account-id <base64> --pin <8 digits>');
-    process.exit(2);
-  }
-  const c = loadConfig();
-  execFile(c.webd_path, ['regist', '--host', host, '--account-id', account, '--pin', pin],
-    { timeout: 30000 }, (err, stdout, stderr) => {
-      let res;
-      try { res = JSON.parse(stdout.trim().split('\n').pop()); } catch { res = null; }
-      if (!res || !res.ok) {
-        console.error('Registration failed:', res ? res.error : (stderr || err));
-        process.exit(1);
-      }
-      c.ps5 = { host, regist_key: res.regist_key, morning: res.morning, nickname: res.nickname };
-      saveConfig(c);
-      console.log(`Registered with ${res.nickname || 'PS5'} (${res.mac}). Saved to ${CONFIG_PATH}`);
-    });
+function publicConsole(c) {
+  const { regist_key, morning, ...rest } = c;
+  return { ...rest, console_pin_set: !!c.console_pin, console_pin: undefined };
 }
 
 // ------------------------------------------------------------------ auth
@@ -82,6 +90,10 @@ const sessions = new Map(); // token -> expiry ms
 const SESSION_TTL = 1000 * 60 * 60 * 24 * 30;
 let lastFailedLogin = 0;
 
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16);
+  return `scrypt$${salt.toString('hex')}$${crypto.scryptSync(pw, salt, 32).toString('hex')}`;
+}
 function verifyPassword(cfg, pw) {
   if (!cfg.password_hash || typeof pw !== 'string') return false;
   const [, saltHex, hashHex] = cfg.password_hash.split('$');
@@ -100,21 +112,44 @@ function isAuthed(req) {
   if (!exp || exp < Date.now()) { sessions.delete(t); return false; }
   return true;
 }
+function newSessionCookie() {
+  const token = crypto.randomBytes(32).toString('hex');
+  sessions.set(token, Date.now() + SESSION_TTL);
+  return `cw_session=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_TTL / 1000}`;
+}
 
-// ------------------------------------------------------------------ HTTP
+// ------------------------------------------------------------------ network: Local vs Remote profile
+// Like chiaki-ng's "Settings for: Local / Remote": a browser on the server's
+// LAN gets the Local profile, one coming in over WireGuard gets Remote.
 
-const MIME = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
-  '.png': 'image/png', '.webmanifest': 'application/manifest+json',
-};
+function clientIp(req) {
+  let ip = req.socket.remoteAddress || '';
+  const loopback = ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+  if (loopback && req.headers['x-forwarded-for']) ip = req.headers['x-forwarded-for'].split(',')[0].trim();
+  return ip.replace(/^::ffff:/, '');
+}
+function ipToInt(ip) { return ip.split('.').reduce((a, o) => ((a << 8) | +o) >>> 0, 0); }
+function networkOf(req) {
+  const ip = clientIp(req);
+  if (!IPV4.test(ip)) return 'local';
+  for (const [name, addrs] of Object.entries(os.networkInterfaces())) {
+    if (/^(wg|tun|tailscale)/.test(name)) continue;
+    for (const a of addrs || []) {
+      if (a.family !== 'IPv4' || a.internal) continue;
+      const mask = ipToInt(a.netmask);
+      if ((ipToInt(a.address) & mask) === (ipToInt(ip) & mask)) return 'local';
+    }
+  }
+  return ip === '127.0.0.1' ? 'local' : 'remote';
+}
+
+// ------------------------------------------------------------------ helpers
 
 function sendJson(res, code, obj, headers = {}) {
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
   res.end(JSON.stringify(obj));
 }
-
-function readBody(req, limit = 4096) {
+function readBody(req, limit = 8192) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
     req.on('data', (c) => { size += c.length; if (size > limit) { reject(new Error('too large')); req.destroy(); } else chunks.push(c); });
@@ -122,15 +157,57 @@ function readBody(req, limit = 4096) {
     req.on('error', reject);
   });
 }
-
-function runWebd(cfg, args, timeout = 5000) {
+async function readJson(req, limit) {
+  try { return JSON.parse(await readBody(req, limit)); } catch { return {}; }
+}
+function runWebd(cfg, args, timeout = 6000) {
   return new Promise((resolve) => {
     execFile(cfg.webd_path, args, { timeout }, (err, stdout) => {
-      try { resolve(JSON.parse(stdout.trim().split('\n').pop())); } catch { resolve({ ok: false }); }
+      const lines = String(stdout || '').trim().split('\n').filter(Boolean);
+      const parsed = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+      resolve(parsed);
     });
   });
 }
+async function discoverOne(cfg, host) {
+  if (!host) return { state: 'unknown' };
+  const r = await runWebd(cfg, ['discover', '--host', host]);
+  return r[0] || { state: 'unknown' };
+}
+async function discoverAll(cfg) {
+  const found = await runWebd(cfg, ['discover', '--broadcast']);
+  return found.filter((h) => h.host);
+}
+function macFromHostId(id) { return String(id || '').toLowerCase().replace(/[^0-9a-f]/g, ''); }
 
+async function psnAccountIdFromRedirect(redirectUrl) {
+  let code = String(redirectUrl || '').trim();
+  if (code.startsWith('http')) {
+    if (!code.startsWith(PSN.REDIRECT)) throw new Error('That URL should start with ' + PSN.REDIRECT);
+    code = new URL(code).searchParams.get('code');
+  }
+  if (!code) throw new Error('No code in that URL. Copy the whole address after signing in.');
+  const basic = 'Basic ' + Buffer.from(`${PSN.CLIENT_ID}:${PSN.CLIENT_SECRET}`).toString('base64');
+  const body = new URLSearchParams({ grant_type: 'authorization_code', code, scope: PSN.SCOPE, redirect_uri: PSN.REDIRECT });
+  const tr = await fetch(PSN.TOKEN_URL, {
+    method: 'POST', headers: { Authorization: basic, 'Content-Type': 'application/x-www-form-urlencoded' }, body,
+  });
+  const tok = await tr.json().catch(() => ({}));
+  if (!tok.access_token) throw new Error(tok.error_description || 'PSN rejected the code (it expires quickly, try signing in again)');
+  const ur = await fetch(`${PSN.TOKEN_URL}/${tok.access_token}`, { headers: { Authorization: basic } });
+  const info = await ur.json().catch(() => ({}));
+  if (!info.user_id) throw new Error('PSN did not return an account ID');
+  const b = Buffer.alloc(8);
+  b.writeBigUInt64LE(BigInt(info.user_id));
+  return b.toString('base64');
+}
+
+// ------------------------------------------------------------------ HTTP
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
+};
 function serveStatic(req, res) {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (p === '/') p = '/index.html';
@@ -138,51 +215,222 @@ function serveStatic(req, res) {
   if (!file.startsWith(WEB_ROOT + path.sep)) { res.writeHead(403); return res.end(); }
   fs.readFile(file, (err, data) => {
     if (err) { res.writeHead(404); return res.end('not found'); }
-    res.writeHead(200, {
-      'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
-      'Cache-Control': 'no-cache',
-    });
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
     res.end(data);
   });
 }
 
+async function handleApi(req, res, url, cfg) {
+  const p = url.pathname, m = req.method;
+
+  // ---- unauthenticated
+  if (p === '/api/setup' && m === 'GET')
+    return sendJson(res, 200, { ok: true, password_set: !!cfg.password_hash, authed: isAuthed(req) });
+
+  if (p === '/api/setup/password' && m === 'POST') {
+    // First visit only: whoever reaches the server first (LAN/VPN) sets it.
+    if (cfg.password_hash) return sendJson(res, 403, { ok: false, error: 'Password already set' });
+    const { password } = await readJson(req);
+    if (typeof password !== 'string' || password.length < 10) return sendJson(res, 400, { ok: false, error: 'Use at least 10 characters' });
+    cfg.password_hash = hashPassword(password);
+    saveConfig(cfg);
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': newSessionCookie() });
+  }
+
+  if (p === '/api/login' && m === 'POST') {
+    if (Date.now() - lastFailedLogin < 2000) return sendJson(res, 429, { ok: false, error: 'Slow down' });
+    const { password } = await readJson(req);
+    if (!verifyPassword(cfg, password)) {
+      lastFailedLogin = Date.now();
+      return sendJson(res, 401, { ok: false, error: cfg.password_hash ? 'Wrong password' : 'No password set yet' });
+    }
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': newSessionCookie() });
+  }
+
+  if (!isAuthed(req)) return sendJson(res, 401, { ok: false, error: 'login required' });
+
+  // ---- account
+  if (p === '/api/logout' && m === 'POST') {
+    sessions.delete(tokenFromReq(req));
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': 'cw_session=; Path=/; Max-Age=0' });
+  }
+  if (p === '/api/password' && m === 'POST') {
+    const { current, password } = await readJson(req);
+    if (!verifyPassword(cfg, current)) return sendJson(res, 401, { ok: false, error: 'Current password is wrong' });
+    if (typeof password !== 'string' || password.length < 10) return sendJson(res, 400, { ok: false, error: 'Use at least 10 characters' });
+    cfg.password_hash = hashPassword(password);
+    saveConfig(cfg);
+    sessions.clear(); // sign out every other device
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': newSessionCookie() });
+  }
+
+  // ---- consoles
+  if (p === '/api/consoles' && m === 'GET') {
+    const states = await Promise.all(cfg.consoles.map((c) => discoverOne(cfg, c.host)));
+    return sendJson(res, 200, {
+      ok: true, network: networkOf(req), busy: active ? active.consoleId : null,
+      consoles: cfg.consoles.map((c, i) => ({ ...publicConsole(c), state: states[i].state || 'unknown', app: states[i].app || '' })),
+    });
+  }
+  if (p === '/api/discover' && m === 'GET') {
+    const found = await discoverAll(cfg);
+    return sendJson(res, 200, { ok: true, hosts: found.map((h) => ({
+      host: h.host, name: h.name, state: h.state, app: h.app, mac: macFromHostId(h.host_id),
+      registered: cfg.consoles.some((c) => c.mac && c.mac === macFromHostId(h.host_id)),
+    })) });
+  }
+  const cm = /^\/api\/consoles\/([0-9a-f]{12})(\/wake)?$/.exec(p);
+  if (cm) {
+    const con = cfg.consoles.find((c) => c.id === cm[1]);
+    if (!con) return sendJson(res, 404, { ok: false, error: 'No such console' });
+    if (cm[2] && m === 'POST') {
+      if (!con.host) return sendJson(res, 400, { ok: false, error: 'Console has no IP set' });
+      const r = await runWebd(cfg, ['wake', '--host', con.host, '--regist-key', con.regist_key]);
+      return sendJson(res, 200, r[0] || { ok: false });
+    }
+    if (m === 'PATCH') {
+      const b = await readJson(req);
+      if (typeof b.nickname === 'string' && b.nickname.trim()) con.nickname = b.nickname.trim().slice(0, 64);
+      if (typeof b.host === 'string') {
+        if (!IPV4.test(b.host)) return sendJson(res, 400, { ok: false, error: 'IP must be IPv4, like 192.168.1.50' });
+        con.host = b.host;
+      }
+      if (typeof b.console_pin === 'string') {
+        if (b.console_pin && !/^\d{4}$/.test(b.console_pin)) return sendJson(res, 400, { ok: false, error: 'Console PIN is 4 digits' });
+        con.console_pin = b.console_pin;
+      }
+      if (typeof b.auto_connect === 'boolean') {
+        for (const c of cfg.consoles) c.auto_connect = false; // only one can auto-connect
+        con.auto_connect = b.auto_connect;
+      }
+      saveConfig(cfg);
+      return sendJson(res, 200, { ok: true, console: publicConsole(con) });
+    }
+    if (m === 'DELETE') {
+      cfg.consoles = cfg.consoles.filter((c) => c !== con);
+      saveConfig(cfg);
+      return sendJson(res, 200, { ok: true });
+    }
+  }
+
+  // ---- pairing ("Register New" in chiaki-ng)
+  if (p === '/api/regist' && m === 'POST') {
+    const b = await readJson(req);
+    const broadcast = !!b.broadcast;
+    if (!broadcast && !IPV4.test(b.host || '')) return sendJson(res, 400, { ok: false, error: 'Enter the PS5 IP (or tick Broadcast)' });
+    if (!/^[A-Za-z0-9+/]{11}=$/.test(b.account_id || '')) return sendJson(res, 400, { ok: false, error: 'PSN Account-ID must be base64, like AbCdEfGhIjk=' });
+    if (!/^\d{8}$/.test(b.pin || '')) return sendJson(res, 400, { ok: false, error: 'Remote Play PIN is 8 digits' });
+    if (b.console_pin && !/^\d{4}$/.test(b.console_pin)) return sendJson(res, 400, { ok: false, error: 'Console PIN is 4 digits' });
+    const args = ['regist', '--account-id', b.account_id, '--pin', b.pin];
+    if (broadcast) args.push('--broadcast'); else args.push('--host', b.host);
+    if (b.console_pin) args.push('--console-pin', b.console_pin);
+    const [r] = await runWebd(cfg, args, 30000);
+    if (!r || !r.ok) return sendJson(res, 200, { ok: false, error: (r && r.error) || 'Registration failed' });
+    let host = broadcast ? null : b.host;
+    if (!host) { // broadcast pairing: find the IP by MAC
+      const mac = r.mac.replace(/:/g, '');
+      host = ((await discoverAll(cfg)).find((h) => macFromHostId(h.host_id) === mac) || {}).host || null;
+    }
+    const con = makeConsole({ nickname: r.nickname, mac: r.mac, host, regist_key: r.regist_key, morning: r.morning, console_pin: b.console_pin });
+    upsertConsole(cfg, con);
+    cfg.psn_account_id = b.account_id;
+    saveConfig(cfg);
+    return sendJson(res, 200, { ok: true, console: publicConsole(con) });
+  }
+
+  // ---- PSN account ID ("PSN Login" / "Public Lookup" / "Clear PSN Token")
+  if (p === '/api/psn' && m === 'GET')
+    return sendJson(res, 200, { ok: true, account_id: cfg.psn_account_id, login_url: PSN.LOGIN_URL, redirect_prefix: PSN.REDIRECT });
+  if (p === '/api/psn' && m === 'DELETE') {
+    cfg.psn_account_id = null; saveConfig(cfg);
+    return sendJson(res, 200, { ok: true });
+  }
+  if (p === '/api/psn/login' && m === 'POST') {
+    const { redirect_url } = await readJson(req, 16384);
+    try {
+      const id = await psnAccountIdFromRedirect(redirect_url);
+      cfg.psn_account_id = id; saveConfig(cfg);
+      return sendJson(res, 200, { ok: true, account_id: id });
+    } catch (e) { return sendJson(res, 200, { ok: false, error: e.message }); }
+  }
+  if (p === '/api/psn/lookup' && m === 'POST') {
+    const { online_id } = await readJson(req);
+    if (!/^[A-Za-z0-9_-]{3,16}$/.test(online_id || '')) return sendJson(res, 400, { ok: false, error: 'Enter a PSN online ID (username)' });
+    try {
+      const r = await fetch(`https://psn.flipscreen.games/search.php?username=${encodeURIComponent(online_id)}`);
+      const j = await r.json();
+      if (!j.encoded_id) return sendJson(res, 200, { ok: false, error: j.error || 'Not found' });
+      return sendJson(res, 200, { ok: true, account_id: j.encoded_id });
+    } catch { return sendJson(res, 200, { ok: false, error: 'Lookup service unreachable from the server' }); }
+  }
+
+  // ---- server-side settings
+  if (p === '/api/server-settings' && m === 'GET')
+    return sendJson(res, 200, { ok: true, verbose_logging: !!cfg.verbose_logging });
+  if (p === '/api/server-settings' && m === 'PATCH') {
+    const b = await readJson(req);
+    if (typeof b.verbose_logging === 'boolean') cfg.verbose_logging = b.verbose_logging;
+    saveConfig(cfg);
+    return sendJson(res, 200, { ok: true });
+  }
+
+  // ---- export / import ("Export settings to file" / "Import settings from file")
+  if (p === '/api/export' && m === 'GET') {
+    return sendJson(res, 200, {
+      chiaki_web_export: 1, exported: new Date().toISOString(),
+      psn_account_id: cfg.psn_account_id, verbose_logging: !!cfg.verbose_logging,
+      consoles: cfg.consoles,
+    });
+  }
+  if (p === '/api/import' && m === 'POST') {
+    // Parse only; the browser shows what it found and then calls /api/import/apply
+    const { content } = await readJson(req, 2 * 1024 * 1024);
+    if (typeof content !== 'string' || !content.trim()) return sendJson(res, 400, { ok: false, error: 'Empty file' });
+    let parsed;
+    const t = content.trim();
+    if (t.startsWith('{')) {
+      let j; try { j = JSON.parse(t); } catch { return sendJson(res, 400, { ok: false, error: 'Not valid JSON' }); }
+      if (!j.chiaki_web_export) return sendJson(res, 400, { ok: false, error: 'Not a chiaki-web settings export' });
+      parsed = { kind: 'chiaki-web', consoles: (j.consoles || []).filter((c) => HEX32.test(c.regist_key) && HEX32.test(c.morning)),
+        psn_account_id: j.psn_account_id || null, client: j.client || null, verbose_logging: j.verbose_logging };
+    } else {
+      const r = parseChiakiNgExport(t);
+      if (!r.hosts.length) return sendJson(res, 400, { ok: false, error: 'No registered PS5 found in that chiaki-ng file' });
+      parsed = { kind: 'chiaki-ng', consoles: r.hosts, psn_account_id: r.psn_account_id, client: null };
+    }
+    // chiaki-ng doesn't store an IP for auto-discovered consoles: find it by MAC
+    if (parsed.consoles.some((c) => !c.host)) {
+      const found = await discoverAll(cfg);
+      for (const c of parsed.consoles)
+        if (!c.host && c.mac) c.host = (found.find((h) => macFromHostId(h.host_id) === c.mac) || {}).host || null;
+    }
+    return sendJson(res, 200, { ok: true, ...parsed, consoles: parsed.consoles.map((c) => ({
+      nickname: c.nickname, mac: c.mac, host: c.host, regist_key: c.regist_key, morning: c.morning,
+      console_pin: c.console_pin || '', auto_connect: !!c.auto_connect,
+      exists: cfg.consoles.some((x) => x.mac && x.mac === c.mac),
+    })) });
+  }
+  if (p === '/api/import/apply' && m === 'POST') {
+    const b = await readJson(req, 64 * 1024);
+    let n = 0;
+    for (const c of b.consoles || []) {
+      if (!HEX32.test(c.regist_key || '') || !HEX32.test(c.morning || '')) continue;
+      if (c.host && !IPV4.test(c.host)) continue;
+      upsertConsole(cfg, makeConsole(c)); n++;
+    }
+    if (typeof b.psn_account_id === 'string' && /^[A-Za-z0-9+/]{11}=$/.test(b.psn_account_id)) cfg.psn_account_id = b.psn_account_id;
+    if (typeof b.verbose_logging === 'boolean') cfg.verbose_logging = b.verbose_logging;
+    saveConfig(cfg);
+    return sendJson(res, 200, { ok: true, imported: n });
+  }
+
+  return sendJson(res, 404, { ok: false });
+}
+
 async function handleHttp(req, res) {
-  const cfg = loadConfig();
   const url = new URL(req.url, 'http://x');
   try {
-    if (url.pathname === '/api/login' && req.method === 'POST') {
-      // crude brute-force brake: one failed attempt per 2 s, globally
-      if (Date.now() - lastFailedLogin < 2000) return sendJson(res, 429, { ok: false, error: 'slow down' });
-      let body; try { body = JSON.parse(await readBody(req)); } catch { body = {}; }
-      if (!verifyPassword(cfg, body.password)) {
-        lastFailedLogin = Date.now();
-        return sendJson(res, 401, { ok: false, error: cfg.password_hash ? 'wrong password' : 'no password set on server' });
-      }
-      const token = crypto.randomBytes(32).toString('hex');
-      sessions.set(token, Date.now() + SESSION_TTL);
-      return sendJson(res, 200, { ok: true }, {
-        'Set-Cookie': `cw_session=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_TTL / 1000}`,
-      });
-    }
-    if (url.pathname.startsWith('/api/')) {
-      if (!isAuthed(req)) return sendJson(res, 401, { ok: false, error: 'login required' });
-      if (url.pathname === '/api/logout' && req.method === 'POST') {
-        sessions.delete(tokenFromReq(req));
-        return sendJson(res, 200, { ok: true }, { 'Set-Cookie': 'cw_session=; Path=/; Max-Age=0' });
-      }
-      if (url.pathname === '/api/status') {
-        if (!cfg.ps5.host) return sendJson(res, 200, { ok: true, registered: false });
-        const d = await runWebd(cfg, ['discover', '--host', cfg.ps5.host]);
-        return sendJson(res, 200, { ok: true, registered: !!cfg.ps5.regist_key, nickname: cfg.ps5.nickname,
-          state: d.state || 'unknown', app: d.app || '', busy: !!active });
-      }
-      if (url.pathname === '/api/wake' && req.method === 'POST') {
-        if (!cfg.ps5.regist_key) return sendJson(res, 400, { ok: false, error: 'not registered' });
-        const r = await runWebd(cfg, ['wake', '--host', cfg.ps5.host, '--regist-key', cfg.ps5.regist_key]);
-        return sendJson(res, 200, r);
-      }
-      return sendJson(res, 404, { ok: false });
-    }
+    if (url.pathname.startsWith('/api/')) return await handleApi(req, res, url, loadConfig());
     serveStatic(req, res);
   } catch (e) {
     console.error(e);
@@ -195,7 +443,7 @@ async function handleHttp(req, res) {
 const VIDEO = 1, AUDIO = 2, EVENT = 3;
 const IN_PAD = 1, IN_MOTION = 2, IN_COMMAND = 3;
 const ALLOWED_CMDS = new Set(['idr', 'stop', 'home', 'sleep', 'pin']);
-let active = null; // { ws, proc }
+let active = null; // { ws, proc, consoleId }
 
 function frame(type, payload) {
   const head = Buffer.alloc(5);
@@ -206,8 +454,9 @@ function frame(type, payload) {
 
 function startSession(ws, params) {
   const cfg = loadConfig();
-  if (!cfg.ps5.regist_key) {
-    ws.send(JSON.stringify({ type: 'quit', reason: 'PS5 not registered on server', error: true }));
+  const con = cfg.consoles.find((c) => c.id === params.console) || cfg.consoles[0];
+  if (!con || !con.host) {
+    ws.send(JSON.stringify({ type: 'quit', reason: con ? 'Console has no IP address set' : 'No PS5 registered yet', error: true }));
     return ws.close();
   }
   // One PS5 = one stream. A new client takes over from the old one.
@@ -221,18 +470,22 @@ function startSession(ws, params) {
   const fps = +params.fps === 30 ? 30 : 60;
   const bitrate = Math.max(0, Math.min(50000, parseInt(params.bitrate, 10) || 0));
   const codec = ['h264', 'h265', 'h265hdr'].includes(params.codec) ? params.codec : 'h264';
-  const args = ['stream', '--host', cfg.ps5.host, '--regist-key', cfg.ps5.regist_key, '--morning', cfg.ps5.morning,
-    '--res', String(res), '--fps', String(fps), '--codec', codec];
+  const loss = Math.max(0.01, Math.min(0.5, parseFloat(params.loss) || 0.05));
+  const args = ['stream', '--host', con.host, '--regist-key', con.regist_key, '--morning', con.morning,
+    '--res', String(res), '--fps', String(fps), '--codec', codec, '--packet-loss-max', String(loss)];
   if (bitrate) args.push('--bitrate', String(bitrate));
+  if (con.console_pin) args.push('--login-pin', con.console_pin);
+  if (params.idr === '0') args.push('--no-idr-on-fec');
 
-  const proc = spawn(cfg.webd_path, args, { stdio: ['pipe', 'pipe', 'pipe'] });
-  const sess = { ws, proc };
+  const env = { ...process.env, CHIAKI_WEBD_VERBOSE: cfg.verbose_logging ? '1' : '0' };
+  const proc = spawn(cfg.webd_path, args, { stdio: ['pipe', 'pipe', 'pipe'], env });
+  const sess = { ws, proc, consoleId: con.id };
   active = sess;
-  console.log(`[session] start ${res}p${fps} ${codec} ${bitrate || 'default'}kbps`);
+  console.log(`[session] ${con.nickname} ${res}p${fps} ${codec} ${bitrate || 'default'}kbps`);
+  ws.send(JSON.stringify({ type: 'console', nickname: con.nickname, id: con.id }));
 
   // Drop policy: if the VPN link can't keep up, skip video until the next
-  // keyframe instead of letting latency grow without bound.
-  // ~0.35 s of video at the requested bitrate, floor 256 KB.
+  // keyframe instead of letting latency grow. ~0.35 s of video, floor 256 KB.
   const effKbps = bitrate || { 360: 2000, 540: 6000, 720: 10000, 1080: 15000 }[res];
   const maxBuffered = Math.max(256 * 1024, (effKbps * 1000 / 8) * 0.35);
   let waitingForKey = false, lastIdrReq = 0, dropped = 0, lastCongestionMsg = 0;
@@ -297,7 +550,6 @@ function startSession(ws, params) {
     toWebd(IN_COMMAND, Buffer.from(JSON.stringify(out)));
   });
   ws.on('close', () => {
-    // closing stdin makes chiaki-webd stop the session cleanly; kill as backstop
     try { proc.stdin.end(); } catch {}
     setTimeout(() => { if (proc.exitCode === null) proc.kill('SIGTERM'); }, 3000);
   });
@@ -305,9 +557,7 @@ function startSession(ws, params) {
 
 function runServer() {
   const cfg = loadConfig();
-  if (!cfg.password_hash) console.warn('WARNING: no password set. Run: node server.js set-password');
-  if (!cfg.ps5.regist_key) console.warn('WARNING: PS5 not registered. Run: node server.js register ...');
-
+  if (!cfg.password_hash) console.warn('No password yet: open the web page to create one.');
   const server = http.createServer(handleHttp);
   const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024, perMessageDeflate: false });
   server.on('upgrade', (req, socket, head) => {
@@ -322,7 +572,36 @@ function runServer() {
     });
   });
   server.listen(cfg.listen_port, cfg.listen_host, () =>
-    console.log(`chiaki-web listening on http://${cfg.listen_host}:${cfg.listen_port} (put Caddy/HTTPS in front)`));
+    console.log(`chiaki-web listening on http://${cfg.listen_host}:${cfg.listen_port} (Caddy provides HTTPS)`));
+}
+
+// ------------------------------------------------------------------ CLI fallbacks
+
+function argValue(name) { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; }
+
+async function cliSetPassword() {
+  const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+  const pw = await new Promise((r) => rl.question('New web password (min 10 chars): ', r));
+  rl.close();
+  if (!pw || pw.length < 10) { console.error('Too short.'); process.exit(1); }
+  const c = loadConfig(); c.password_hash = hashPassword(pw); saveConfig(c);
+  console.log('Password saved to', CONFIG_PATH);
+}
+async function cliRegister() {
+  const host = argValue('--host'), account = argValue('--account-id'), pin = argValue('--pin'), cpin = argValue('--console-pin');
+  if (!host || !account || !pin) {
+    console.error('usage: node server.js register --host <PS5 IP> --account-id <base64> --pin <8 digits> [--console-pin <4 digits>]');
+    process.exit(2);
+  }
+  const c = loadConfig();
+  const args = ['regist', '--host', host, '--account-id', account, '--pin', pin];
+  if (cpin) args.push('--console-pin', cpin);
+  const [r] = await runWebd(c, args, 30000);
+  if (!r || !r.ok) { console.error('Registration failed:', r ? r.error : 'no response'); process.exit(1); }
+  upsertConsole(c, makeConsole({ nickname: r.nickname, mac: r.mac, host, regist_key: r.regist_key, morning: r.morning, console_pin: cpin }));
+  c.psn_account_id = account;
+  saveConfig(c);
+  console.log(`Registered ${r.nickname || 'PS5'} (${r.mac}).`);
 }
 
 const mode = process.argv[2];

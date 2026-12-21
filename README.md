@@ -21,19 +21,53 @@ Requirements:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/brianbri6/chiaki-web/main/install.sh | sudo bash
-sudo -u chiaki-web node /opt/chiaki-web/server/server.js set-password
-sudo -u chiaki-web node /opt/chiaki-web/server/server.js register \
-     --host 192.168.1.50 --account-id 'AbCdEfGhIjk=' --pin 12345678
-sudo systemctl start chiaki-web
 ```
 
+Then open `https://<server IP>`. Everything else happens in the browser:
+
+1. **Create the password.** The first visit asks for it. Whoever reaches the page first sets it,
+   so do this right after installing.
+2. **Add your PS5**, either way:
+   - **Import from chiaki-ng:** in chiaki-ng on Windows, use Settings → Config →
+     *Export settings to file*, then in chiaki-web use Settings → Config → *Import settings from file*.
+     The `.ini` already contains the pairing, so no PIN is needed. chiaki-ng doesn't store an IP for
+     consoles it found automatically, so chiaki-web finds those on the LAN by MAC address.
+   - **Register New**, the same dialog as chiaki-ng. Fill in:
+     - *Host*: use *Find* to pick it from the LAN, or tick *Broadcast*.
+     - *PSN Account-ID*: if you don't have it, use *PSN Login* or *Public Lookup*.
+     - *Remote Play PIN*: on the PS5, go to Settings → System → Remote Play → Pair Device.
+     - *Console Pin [Optional]*: the PS5's 4-digit Remote Play login PIN. It's entered for you
+       whenever the console asks.
+3. **Connect.**
+
+Notes:
+
 - **Install time:** on a Pi 3B+ the build takes about 30 minutes, and the installer adds a 1 GB swapfile.
-- **Updating:** run the same `curl … | sudo bash` line again. Your password and PS5 registration are kept.
-- **Without curl:** clone the repo and run `sudo ./deploy/setup.sh` instead.
-- **PIN:** on the PS5, go to Settings → System → Remote Play → Pair Device.
-- **Account ID:** this is the base64 PSN account ID. If you've already paired chiaki-ng on Windows,
-  it's the same value as chiaki-ng's *PSN Account-ID* setting.
-- The server's config (password hash, registration keys) is in `/opt/chiaki-web/server/config.json` (mode 600).
+- **Updating:** run the same `curl … | sudo bash` line again. Your password and consoles are kept.
+- **Back up or move:** Settings → Config → *Export settings to file* saves your consoles and this
+  browser's settings as JSON. It contains the pairing keys, so keep it private.
+- **CLI fallbacks still work:** `node /opt/chiaki-web/server/server.js set-password` and `… register --host …`.
+
+## Settings
+
+The Settings screen follows chiaki-ng's desktop tabs:
+
+| Tab | What's there |
+|---|---|
+| General | Action On Disconnect (Ask / Rest Mode / Nothing), Audio/Video enable, Streamer Mode, Stream Menu shortcut and combo |
+| Video | Hardware Decoder (Auto / Hardware / Software), Window Type (Fit / Zoom / Stretch), start fullscreen, double-click fullscreen, hide cursor |
+| Stream | **Local** and **Remote** profiles (resolution, FPS, bitrate, codec). *Auto* uses Local on your LAN and Remote over WireGuard. Quick presets down to 360p30 for cellular; auto-downgrade |
+| Audio/Wifi | Output Device, Audio Buffer Size, Volume, Weak Wifi Notification, Packet Loss Reported Max, Request IDR on FEC Failure, Show Stream Stats |
+| Consoles | Registered consoles: edit IP, Auto-Connect, Set Console Pin, Wake, Delete; Register New |
+| Keys | Keyboard mapping for every button and both sticks (click, then press a key) |
+| Controllers | Connect DualSense (WebHID), Keyboard as controller, Mouse Touchpad (finger works too on phones), Buttons By Position, Rumble strength |
+| Config | PSN Login, Public Lookup, Clear Account-ID, Export/Import settings, Verbose Logging, change password |
+
+- **Per-browser settings:** console list, PSN Account-ID and verbose logging are stored on the server.
+  Everything else is per browser, so your phone and PC can use different profiles and key maps.
+- **Not carried over from the desktop app:** settings that only apply to a native app have no browser
+  equivalent. That covers libplacebo render settings, Vulkan, Steam Deck options, the mic and speech
+  processing, Dpad touchpad emulation, controller remapping and hole punching.
 
 Logs: `journalctl -u chiaki-web -f`. For protocol-level logging, add
 `Environment=CHIAKI_WEBD_VERBOSE=1` to the service.
@@ -155,6 +189,12 @@ Verified so far:
   Opus: 720p60 decoded at 59 fps, keyboard input reached the streamer, disconnect worked.
 - The congestion drop and IDR path was tested with a stalled client.
 - DualSense report parsing and output were checked against hand-built USB reports.
+- The browser setup flow was tested end to end in Chrome against a simulated PS5: first-run
+  password, LAN discovery, PIN pairing (including the error for a wrong PIN), console PIN
+  auto-entry, the login-PIN prompt, all eight settings tabs, key remapping, export, and
+  disconnect.
+- chiaki-ng `.ini` import was checked against 40 files written by real Qt `QSettings`, with random
+  and edge-case key bytes: all 60 consoles matched exactly.
 
 **Not yet tested on a real PS5 or a real DualSense.** Check these first:
 

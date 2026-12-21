@@ -1,5 +1,5 @@
 // Low-latency playout buffer for decoded Opus audio.
-// Keeps roughly 30-60 ms queued; if the network bunches packets up, it drops
+// Keeps about the configured buffer (default 50 ms) queued; if the network bunches packets up, it drops
 // the oldest audio instead of letting delay grow.
 class PcmPlayer extends AudioWorkletProcessor {
   constructor() {
@@ -13,7 +13,13 @@ class PcmPlayer extends AudioWorkletProcessor {
     this.started = false;
     this.target = Math.round(sampleRate * 0.04);
     this.max = Math.round(sampleRate * 0.12);
-    this.port.onmessage = (e) => this.push(e.data);
+    this.port.onmessage = (e) => {
+      if (e.data.config) {
+        // Audio Buffer Size setting
+        this.target = Math.round(sampleRate * (e.data.config.targetMs / 1000));
+        this.max = Math.round(sampleRate * (e.data.config.maxMs / 1000));
+      } else this.push(e.data);
+    };
   }
 
   push({ planes }) {

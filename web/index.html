@@ -9,50 +9,57 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <!-- first visit: create the password -->
+  <main id="setup-view" class="card-view" hidden>
+    <form id="setup-form" class="card">
+      <h1>Welcome to chiaki-web</h1>
+      <p class="muted">Create the password this server will ask for. Anyone who can reach this page could set it, so do it now.</p>
+      <label>Password <input id="setup-password" type="password" autocomplete="new-password" minlength="10" required></label>
+      <label>Confirm <input id="setup-password2" type="password" autocomplete="new-password" minlength="10" required></label>
+      <button type="submit" class="primary">Create password</button>
+      <p id="setup-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
   <main id="login-view" class="card-view" hidden>
     <form id="login-form" class="card">
       <h1>chiaki-web</h1>
-      <label for="password">Password</label>
-      <input id="password" type="password" autocomplete="current-password" required>
+      <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
       <button type="submit" class="primary">Sign in</button>
       <p id="login-error" class="error" role="alert"></p>
     </form>
   </main>
 
-  <main id="home-view" class="card-view" hidden>
-    <section class="card">
-      <header class="row">
-        <h1 id="ps5-name">PS5</h1>
-        <button id="logout-btn" class="link">Sign out</button>
-      </header>
-      <p id="ps5-state" class="muted">Checking…</p>
-
-      <div class="row gap">
-        <button id="connect-btn" class="primary grow" disabled>Start Remote Play</button>
-        <button id="wake-btn" hidden>Wake</button>
+  <!-- console list, like chiaki-ng's main window -->
+  <main id="home-view" hidden>
+    <header class="topbar">
+      <h1>chiaki-web</h1>
+      <span id="network-badge" class="badge"></span>
+      <button id="refresh-btn" title="Refresh">⟳</button>
+      <button id="settings-btn">Settings</button>
+    </header>
+    <section id="console-list" class="console-list"></section>
+    <section id="discovered-list" class="console-list"></section>
+    <div id="empty-state" class="card center" hidden>
+      <h2 class="plain">Add your PS5</h2>
+      <p class="muted">Pair with a Remote Play PIN, or import the settings you exported from chiaki-ng on another computer. That file already holds its pairing.</p>
+      <div class="row gap wrap">
+        <button class="primary" data-action="pair">Register New</button>
+        <button data-action="import">Import settings…</button>
       </div>
+    </div>
+    <p class="controller-label muted center-text"></p>
+    <div class="center-text"><button id="hid-btn" hidden>Connect DualSense (USB) for full support</button></div>
+  </main>
 
-      <h2>Quality</h2>
-      <select id="preset" aria-label="Quality preset"></select>
-      <div id="custom-row" class="row gap" hidden>
-        <label>Res <select id="custom-res"><option>360</option><option>540</option><option>720</option><option>1080</option></select></label>
-        <label>FPS <select id="custom-fps"><option>30</option><option>60</option></select></label>
-        <label>kbps <input id="custom-bitrate" type="number" min="500" max="50000" step="500"></label>
-      </div>
-      <label class="row gap"><input id="auto-down" type="checkbox"> Drop quality automatically if the network can’t keep up</label>
-      <label>Codec
-        <select id="codec">
-          <option value="auto">Auto (H.265 if supported, like the PS5 default)</option>
-          <option value="h264">H.264 (works everywhere)</option>
-          <option value="h265">H.265 (less bandwidth, needs HW decode)</option>
-          <option value="h265hdr">H.265 HDR</option>
-        </select>
-      </label>
-
-      <h2>Controller</h2>
-      <p class="controller-label muted"></p>
-      <button id="hid-btn" hidden>Connect DualSense (USB) for full support</button>
-    </section>
+  <!-- settings, mirroring chiaki-ng's Settings tabs -->
+  <main id="settings-view" hidden>
+    <header class="topbar">
+      <button id="settings-back">← Back</button>
+      <h1>Settings</h1>
+    </header>
+    <nav id="tabs" class="tabs" role="tablist"></nav>
+    <section id="tab-body" class="tab-body"></section>
   </main>
 
   <main id="stream-view" hidden>
@@ -61,19 +68,95 @@
     <div id="toolbar">
       <button id="disconnect-btn" title="Disconnect">✕</button>
       <button id="ps-btn" title="PS button">PS</button>
-      <select id="preset-live" aria-label="Quality (reconnects)"></select>
+      <select id="profile-live" aria-label="Stream quality (reconnects)"></select>
       <span class="controller-label"></span>
       <button id="stats-btn" title="Stats">📊</button>
       <button id="help-btn" title="Keyboard controls">?</button>
       <button id="fullscreen-btn" title="Fullscreen">⛶</button>
     </div>
     <p id="stats" hidden></p>
-    <div id="help" hidden>
-      <b>Keyboard</b>: WASD left stick · arrows D-pad · J ✕ · K ○ · U □ · I △ · Q L1 · E R1 · 1 L2 · 3 R2 ·
-      Z L3 · X R3 · Enter Options · Backspace Create · T Touchpad · P PS
-    </div>
+    <div id="help" hidden></div>
   </main>
 
+  <!-- dialogs -->
+  <dialog id="pair-dialog">
+    <form id="pair-form" method="dialog" class="dialog-body">
+      <h2 class="plain">Register Console</h2>
+      <p class="muted small">On the PS5: Settings → System → Remote Play → Pair Device.</p>
+      <label>Host:
+        <div class="row gap"><input id="pair-host" class="grow" inputmode="decimal" placeholder="192.168.1.50"><button type="button" id="pair-find">Find</button></div>
+      </label>
+      <div id="pair-found" class="chips"></div>
+      <label class="row gap"><input id="pair-broadcast" type="checkbox"> Broadcast</label>
+      <label>PSN Account-ID:
+        <input id="pair-account" placeholder="base64" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="row gap wrap" id="pair-account-tools">
+        <button type="button" id="psn-login-btn">PSN Login</button>
+        <button type="button" id="psn-lookup-btn">Public Lookup</button>
+      </div>
+      <label>Remote Play PIN:
+        <input id="pair-pin" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" placeholder="8 digits" autocomplete="off">
+      </label>
+      <label>Console Pin [Optional]
+        <input id="pair-cpin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" placeholder="4 digits, entered for you when the PS5 asks" autocomplete="off">
+      </label>
+      <label>Console:
+        <select disabled><option>PS5</option></select>
+      </label>
+      <p id="pair-error" class="error" role="alert"></p>
+      <div class="row gap end">
+        <button type="button" data-close>Cancel</button>
+        <button type="submit" class="primary" id="pair-submit">Register</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="psn-dialog">
+    <form method="dialog" class="dialog-body" id="psn-form">
+      <h2 class="plain" id="psn-title">PSN Login</h2>
+      <div id="psn-login-part">
+        <ol class="small">
+          <li><a id="psn-login-link" target="_blank" rel="noopener">Open the PlayStation sign-in page</a> and sign in.</li>
+          <li>You'll land on a mostly blank page. Copy its <b>whole address</b> from the address bar.</li>
+          <li>Paste it here:</li>
+        </ol>
+        <input id="psn-redirect" placeholder="https://remoteplay.dl.playstation.net/remoteplay/redirect?code=…" autocomplete="off" spellcheck="false">
+      </div>
+      <div id="psn-lookup-part" hidden>
+        <p class="muted small">Looks up the Account-ID for a PSN username using psn.flipscreen.games, the same service chiaki-ng uses. No sign-in needed.</p>
+        <input id="psn-online-id" placeholder="PSN online ID (case-sensitive)" autocomplete="off" spellcheck="false">
+      </div>
+      <p id="psn-error" class="error" role="alert"></p>
+      <div class="row gap end">
+        <button type="button" data-close>Cancel</button>
+        <button type="submit" class="primary" id="psn-submit">Get Account-ID</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="import-dialog">
+    <form method="dialog" class="dialog-body" id="import-form">
+      <h2 class="plain">Import settings</h2>
+      <p class="muted small" id="import-kind"></p>
+      <div id="import-consoles"></div>
+      <label class="row gap" id="import-client-row" hidden><input id="import-client" type="checkbox" checked> Also import this browser's settings (profiles, keys, controllers)</label>
+      <p id="import-error" class="error" role="alert"></p>
+      <div class="row gap end">
+        <button type="button" data-close>Cancel</button>
+        <button type="submit" class="primary">Import</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog">
+    <form method="dialog" class="dialog-body">
+      <p id="confirm-text"></p>
+      <div class="row gap end" id="confirm-buttons"></div>
+    </form>
+  </dialog>
+
+  <input type="file" id="import-file" accept=".ini,.json,text/plain,application/json" hidden>
   <div id="toast" role="status" hidden></div>
   <script type="module" src="app.js"></script>
 </body>

@@ -59,14 +59,17 @@ if [ ! -f /etc/caddy/Caddyfile.chiaki-web-installed ]; then
   systemctl restart caddy
 fi
 
-cat <<EOF
+LAN_IP="$(ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')"
+ADDRS="${ADDRS:-$LAN_IP}"
+systemctl restart chiaki-web
 
-Done. Next steps:
-  1. Set the web password:
-       sudo -u chiaki-web node $DEST/server/server.js set-password
-  2. Register with the PS5 (Settings > System > Remote Play > Pair Device shows the PIN):
-       sudo -u chiaki-web node $DEST/server/server.js register --host <PS5 IP> --account-id <base64> --pin <8 digits>
-  3. Start it:
-       sudo systemctl start chiaki-web
-  4. Trust Caddy's local CA on each client (see README), then open https://$ADDRS
-EOF
+cat <<MSG
+
+Done. chiaki-web is running.
+
+  Open  https://$ADDRS  in a browser (trust Caddy's CA first, see README).
+  The first visit asks you to create the password, so do that now.
+  Then pair your PS5 with its PIN, or import your chiaki-ng settings file.
+
+  Logs:  journalctl -u chiaki-web -f
+MSG

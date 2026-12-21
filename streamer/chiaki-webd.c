@@ -4,10 +4,12 @@
 //
 // Subcommands:
 //   chiaki-webd stream   --host IP --regist-key HEX --morning HEX [--res 720] [--fps 60]
-//                        [--bitrate KBPS] [--codec h264|h265|h265hdr]
-//   chiaki-webd regist   --host IP --account-id BASE64 --pin 12345678
+//                        [--bitrate KBPS] [--codec h264|h265|h265hdr] [--login-pin 1234]
+//                        [--packet-loss-max 0.05] [--no-idr-on-fec]
+//   chiaki-webd regist   --host IP --account-id BASE64 --pin 12345678 [--console-pin 1234] [--broadcast]
 //   chiaki-webd wake     --host IP --regist-key HEX
-//   chiaki-webd discover --host IP
+//   chiaki-webd discover --host IP          (one console)
+//   chiaki-webd discover --broadcast        (every PS5 on the LAN, one JSON line each)
 //
 // stdout/stdin framing: [u8 type][u32 little-endian length][payload]
 //   out 1 VIDEO   [u8 flags: bit0 keyframe, bit1 recovered][u32 frames_lost][annex-b data]
@@ -38,6 +40,7 @@
 #include <netdb.h>
 #include <arpa/inet.h>
 #include <signal.h>
+#include <time.h>
 
 enum { OUT_VIDEO = 1, OUT_AUDIO = 2, OUT_EVENT = 3 };
 enum { IN_PAD = 1, IN_MOTION = 2, IN_COMMAND = 3 };
@@ -119,6 +122,14 @@ static const char *arg_get(int argc, char **argv, const char *name, const char *
 		if(strcmp(argv[i], name) == 0)
 			return argv[i + 1];
 	return def;
+}
+
+static bool arg_flag(int argc, char **argv, const char *name)
+{
+	for(int i = 2; i < argc; i++)
+		if(strcmp(argv[i], name) == 0)
+			return true;
+	return false;
 }
 
 // regist key is stored as 16 raw bytes; the wakeup credential is its ASCII
@@ -247,6 +258,7 @@ static void audio_frame_cb(uint8_t *buf, size_t buf_size, void *user)
 // ---------------------------------------------------------------- session events
 
 static ChiakiSession g_session;
+static char g_login_pin[8] = "";
 static pthread_mutex_t g_state_mutex = PTHREAD_MUTEX_INITIALIZER;
 static ChiakiControllerState g_pad;
 static ChiakiOrientationTracker g_orient;
@@ -263,6 +275,13 @@ static void event_cb(ChiakiEvent *event, void *user)
 			emit_event("{\"type\":\"connected\",\"codec\":\"%s\"}", g_video.h265 ? "h265" : "h264");
 			break;
 		case CHIAKI_EVENT_LOGIN_PIN_REQUEST:
+			// Same as chiaki-ng: a saved console PIN is entered automatically,
+			// but if the PS5 says it was wrong, ask the user instead.
+			if(!event->login_pin_request.pin_incorrect && g_login_pin[0])
+			{
+				chiaki_session_set_login_pin(&g_session, (const uint8_t *)g_login_pin, strlen(g_login_pin));
+				break;
+			}
 			emit_event("{\"type\":\"login_pin\",\"incorrect\":%s}", event->login_pin_request.pin_incorrect ? "true" : "false");
 			break;
 		case CHIAKI_EVENT_NICKNAME_RECEIVED:
@@ -465,6 +484,12 @@ static int cmd_stream(int argc, char **argv)
 	int fps = atoi(arg_get(argc, argv, "--fps", "60"));
 	int bitrate = atoi(arg_get(argc, argv, "--bitrate", "0"));
 	const char *codec = arg_get(argc, argv, "--codec", "h264");
+	const char *login_pin = arg_get(argc, argv, "--login-pin", "");
+	double loss_max = atof(arg_get(argc, argv, "--packet-loss-max", "0.05"));
+	if(strlen(login_pin) == 4 && strspn(login_pin, "0123456789") == 4)
+		snprintf(g_login_pin, sizeof(g_login_pin), "%s", login_pin);
+	if(!(loss_max > 0.0 && loss_max <= 1.0))
+		loss_max = 0.05;
 	if(!host || !regist_hex || !morning_hex)
 	{
 		fprintf(stderr, "stream: --host, --regist-key and --morning are required\n");
@@ -501,8 +526,8 @@ static int cmd_stream(int argc, char **argv)
 	info.video_profile_auto_downgrade = true;
 	info.enable_keyboard = false;
 	info.enable_dualsense = true;
-	info.packet_loss_max = 0.05;
-	info.enable_idr_on_fec_failure = true;
+	info.packet_loss_max = loss_max;
+	info.enable_idr_on_fec_failure = !arg_flag(argc, argv, "--no-idr-on-fec");
 	info.auto_regist = false;
 	info.holepunch_session = NULL;
 
@@ -589,16 +614,20 @@ static int cmd_regist(int argc, char **argv)
 	const char *host = arg_get(argc, argv, "--host", NULL);
 	const char *account = arg_get(argc, argv, "--account-id", NULL);
 	const char *pin = arg_get(argc, argv, "--pin", NULL);
+	if(!host && arg_flag(argc, argv, "--broadcast"))
+		host = "255.255.255.255";
 	if(!host || !account || !pin)
 	{
-		fprintf(stderr, "regist: --host, --account-id (base64) and --pin are required\n");
+		fprintf(stderr, "regist: --host (or --broadcast), --account-id (base64) and --pin are required\n");
 		return 2;
 	}
 	ChiakiRegistInfo info;
 	memset(&info, 0, sizeof(info));
 	info.target = CHIAKI_TARGET_PS5_1;
 	info.host = host;
-	info.broadcast = false;
+	info.broadcast = arg_flag(argc, argv, "--broadcast");
+	if(info.broadcast)
+		info.host = "255.255.255.255";
 	info.psn_online_id = NULL;
 	size_t acc_size = sizeof(info.psn_account_id);
 	if(chiaki_base64_decode(account, strlen(account), info.psn_account_id, &acc_size) != CHIAKI_ERR_SUCCESS
@@ -608,7 +637,7 @@ static int cmd_regist(int argc, char **argv)
 		return 2;
 	}
 	info.pin = (uint32_t)strtoul(pin, NULL, 10);
-	info.console_pin = 0;
+	info.console_pin = (uint32_t)strtoul(arg_get(argc, argv, "--console-pin", "0"), NULL, 10);
 	info.holepunch_info = NULL;
 
 	RegistWait w = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, false, 1 };
@@ -641,33 +670,51 @@ static int cmd_wake(int argc, char **argv)
 	return err == CHIAKI_ERR_SUCCESS ? 0 : 1;
 }
 
-static volatile bool g_discovered = false;
+static pthread_mutex_t g_disc_mutex = PTHREAD_MUTEX_INITIALIZER;
+static char g_seen_ids[16][32];
+static int g_seen_count = 0;
 
 static void discovery_cb(ChiakiDiscoveryHost *host, void *user)
 {
-	(void)user;
-	char name[128], app[256];
+	bool *ps5_only = user;
+	if(*ps5_only && host->system_version && !chiaki_target_is_ps5(chiaki_discovery_host_system_version_target(host)))
+		return;
+	const char *id = host->host_id ? host->host_id : "";
+	pthread_mutex_lock(&g_disc_mutex);
+	for(int i = 0; i < g_seen_count; i++)
+		if(strcmp(g_seen_ids[i], id) == 0) { pthread_mutex_unlock(&g_disc_mutex); return; }
+	if(g_seen_count < 16)
+		snprintf(g_seen_ids[g_seen_count++], sizeof(g_seen_ids[0]), "%s", id);
+	char name[128], app[256], addr[64], hid[64];
 	json_escape(name, sizeof(name), host->host_name ? host->host_name : "");
 	json_escape(app, sizeof(app), host->running_app_name ? host->running_app_name : "");
-	printf("{\"ok\":true,\"state\":\"%s\",\"name\":\"%s\",\"app\":\"%s\"}\n",
-		chiaki_discovery_host_state_string(host->state), name, app);
+	json_escape(addr, sizeof(addr), host->host_addr ? host->host_addr : "");
+	json_escape(hid, sizeof(hid), id);
+	printf("{\"ok\":true,\"state\":\"%s\",\"name\":\"%s\",\"app\":\"%s\",\"host\":\"%s\",\"host_id\":\"%s\"}\n",
+		chiaki_discovery_host_state_string(host->state), name, app, addr, hid);
 	fflush(stdout);
-	g_discovered = true;
+	pthread_mutex_unlock(&g_disc_mutex);
 }
 
 static int cmd_discover(int argc, char **argv)
 {
 	const char *host = arg_get(argc, argv, "--host", NULL);
-	if(!host)
+	bool broadcast = false;
+	for(int i = 2; i < argc; i++)
+		if(strcmp(argv[i], "--broadcast") == 0)
+			broadcast = true;
+	if(!host && !broadcast)
 	{
-		fprintf(stderr, "discover: --host is required\n");
+		fprintf(stderr, "discover: --host IP or --broadcast is required\n");
 		return 2;
 	}
 	struct sockaddr_in addr;
 	memset(&addr, 0, sizeof(addr));
 	addr.sin_family = AF_INET;
 	addr.sin_port = htons(CHIAKI_DISCOVERY_PORT_PS5);
-	if(inet_pton(AF_INET, host, &addr.sin_addr) != 1)
+	if(broadcast)
+		addr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+	else if(inet_pton(AF_INET, host, &addr.sin_addr) != 1)
 	{
 		fprintf(stderr, "discover: --host must be an IPv4 address\n");
 		return 2;
@@ -676,7 +723,8 @@ static int cmd_discover(int argc, char **argv)
 	if(chiaki_discovery_init(&discovery, &g_log, AF_INET) != CHIAKI_ERR_SUCCESS)
 		return 1;
 	ChiakiDiscoveryThread thread;
-	if(chiaki_discovery_thread_start_oneshot(&thread, &discovery, discovery_cb, NULL) != CHIAKI_ERR_SUCCESS)
+	bool ps5_only = true;
+	if(chiaki_discovery_thread_start(&thread, &discovery, discovery_cb, &ps5_only) != CHIAKI_ERR_SUCCESS)
 	{
 		chiaki_discovery_fini(&discovery);
 		return 1;
@@ -685,13 +733,21 @@ static int cmd_discover(int argc, char **argv)
 	memset(&packet, 0, sizeof(packet));
 	packet.cmd = CHIAKI_DISCOVERY_CMD_SRCH;
 	packet.protocol_version = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5;
-	chiaki_discovery_send(&discovery, &packet, (struct sockaddr *)&addr, sizeof(addr));
-	ChiakiErrorCode err = chiaki_thread_timedjoin(&thread.thread, NULL, 2000);
-	if(err == CHIAKI_ERR_TIMEOUT)
+	// UDP can drop: ask three times; duplicates are filtered in the callback
+	for(int i = 0; i < 3; i++)
 	{
-		chiaki_discovery_thread_stop(&thread);
-		printf("{\"ok\":true,\"state\":\"offline\"}\n");
+		chiaki_discovery_send(&discovery, &packet, (struct sockaddr *)&addr, sizeof(addr));
+		struct timespec ts = { 0, 500 * 1000 * 1000 };
+		nanosleep(&ts, NULL);
 	}
+	struct timespec ts = { 0, 500 * 1000 * 1000 };
+	nanosleep(&ts, NULL);
+	chiaki_discovery_thread_stop(&thread);
+	pthread_mutex_lock(&g_disc_mutex);
+	int found = g_seen_count;
+	pthread_mutex_unlock(&g_disc_mutex);
+	if(!found && !broadcast)
+		printf("{\"ok\":true,\"state\":\"offline\"}\n");
 	chiaki_discovery_fini(&discovery);
 	return 0;
 }

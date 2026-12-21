@@ -1,0 +1,245 @@
+// Per-browser settings, organized like chiaki-ng's Settings dialog tabs.
+// Console list, PSN Account-ID and verbose logging live on the server instead
+// (they're shared by every device).
+
+export const QUALITY_LADDER = [
+  { label: '1080p60 · 15 Mbps', res: 1080, fps: 60, bitrate: 15000 },
+  { label: '720p60 · 10 Mbps', res: 720, fps: 60, bitrate: 10000 },
+  { label: '720p30 · 5 Mbps (cellular)', res: 720, fps: 30, bitrate: 5000 },
+  { label: '540p30 · 3 Mbps (cellular)', res: 540, fps: 30, bitrate: 3000 },
+  { label: '360p30 · 1.5 Mbps (weak signal)', res: 360, fps: 30, bitrate: 1500 },
+];
+
+// chiaki-ng's default bitrate for each resolution preset
+export const DEFAULT_BITRATE = { 360: 2000, 540: 6000, 720: 10000, 1080: 15000 };
+
+export const ACTIONS = [
+  ['cross', '✕ Cross'], ['moon', '○ Circle'], ['box', '□ Square'], ['pyramid', '△ Triangle'],
+  ['up', 'D-pad Up'], ['down', 'D-pad Down'], ['left', 'D-pad Left'], ['right', 'D-pad Right'],
+  ['l1', 'L1'], ['r1', 'R1'], ['l2', 'L2'], ['r2', 'R2'], ['l3', 'L3'], ['r3', 'R3'],
+  ['options', 'Options'], ['share', 'Create'], ['touchpad', 'Touchpad click'], ['ps', 'PS'],
+  ['ls_up', 'Left stick up'], ['ls_down', 'Left stick down'], ['ls_left', 'Left stick left'], ['ls_right', 'Left stick right'],
+  ['rs_up', 'Right stick up'], ['rs_down', 'Right stick down'], ['rs_left', 'Right stick left'], ['rs_right', 'Right stick right'],
+];
+
+export const DEFAULT_KEYS = {
+  cross: 'KeyJ', moon: 'KeyK', box: 'KeyU', pyramid: 'KeyI',
+  up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
+  l1: 'KeyQ', r1: 'KeyE', l2: 'Digit1', r2: 'Digit3', l3: 'KeyZ', r3: 'KeyX',
+  options: 'Enter', share: 'Backspace', touchpad: 'KeyT', ps: 'KeyP',
+  ls_up: 'KeyW', ls_down: 'KeyS', ls_left: 'KeyA', ls_right: 'KeyD',
+  rs_up: 'Numpad8', rs_down: 'Numpad5', rs_left: 'Numpad4', rs_right: 'Numpad6',
+};
+
+export const DEFAULTS = {
+  version: 2,
+  // General
+  actionOnDisconnect: 'ask',      // ask | sleep | nothing
+  audioVideo: 'both',             // both | no-audio | no-video
+  streamerMode: false,
+  menuShortcut: true,
+  menuCombo: 'l1+r1+l3+r3',
+  // Video
+  hwDecoder: 'auto',              // auto | hardware | software
+  windowType: 'fit',              // fit | zoom | stretch
+  autoFullscreen: false,
+  dblClickFullscreen: false,
+  hideCursor: true,
+  // Stream (chiaki-ng "Settings for: Local / Remote")
+  useProfile: 'auto',             // auto | local | remote
+  local: { res: 1080, fps: 60, bitrate: 15000, codec: 'auto' },
+  remote: { res: 720, fps: 30, bitrate: 5000, codec: 'auto' },
+  autoDown: true,
+  // Audio/Wifi
+  audioBuffer: 50,                // ms
+  volume: 100,                    // %
+  outputDevice: '',
+  weakWifi: 3,                    // % dropped
+  packetLossMax: 5,               // %
+  idrOnFec: false,
+  showStats: false,
+  // Keys / Controllers
+  keys: { ...DEFAULT_KEYS },
+  keyboardAsController: true,
+  mouseTouchpad: false,
+  buttonsByPosition: false,
+  rumble: 'normal',               // off | weak | normal | strong
+};
+
+const KEY = 'cw.settings';
+
+function merge(base, over) {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over || {})) {
+    if (!(k in base)) continue;
+    out[k] = v && typeof v === 'object' && !Array.isArray(v) && typeof base[k] === 'object' ? { ...base[k], ...v } : v;
+  }
+  return out;
+}
+
+export function loadSettings() {
+  try { return merge(DEFAULTS, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { return { ...DEFAULTS }; }
+}
+export function saveSettings(s) {
+  try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {}
+}
+export function importSettings(s, obj) {
+  Object.assign(s, merge(DEFAULTS, obj));
+  saveSettings(s);
+}
+
+// ------------------------------------------------------------------ form helpers
+
+const h = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'class') el.className = v;
+    else if (v === true) el.setAttribute(k, '');
+    else if (v !== false && v != null) el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null) el.append(kid);
+  return el;
+};
+
+function row(label, control, hint) {
+  return h('div', { class: 'setting' },
+    h('div', { class: 'setting-label' }, label, hint ? h('div', { class: 'muted small' }, hint) : null),
+    h('div', { class: 'setting-control' }, control));
+}
+function select(s, key, options, onChange) {
+  const el = h('select', { onchange: () => { s[key] = isNaN(+el.value) || el.value === '' ? el.value : +el.value; saveSettings(s); onChange?.(); } },
+    options.map(([v, t]) => h('option', { value: v }, t)));
+  el.value = String(s[key]);
+  return el;
+}
+function check(s, key, onChange) {
+  const el = h('input', { type: 'checkbox', onchange: () => { s[key] = el.checked; saveSettings(s); onChange?.(); } });
+  el.checked = !!s[key];
+  return el;
+}
+function range(s, key, min, max, step, fmt) {
+  const out = h('span', { class: 'range-val' }, fmt(s[key]));
+  const el = h('input', { type: 'range', min, max, step, value: s[key],
+    oninput: () => { out.textContent = fmt(+el.value); }, onchange: () => { s[key] = +el.value; saveSettings(s); } });
+  return h('span', { class: 'row gap' }, el, out);
+}
+
+function profileEditor(s, which) {
+  const p = s[which];
+  const save = () => saveSettings(s);
+  const res = h('select', { onchange: () => { p.res = +res.value; p.bitrate = DEFAULT_BITRATE[p.res]; br.value = p.bitrate; save(); } },
+    [360, 540, 720, 1080].map((r) => h('option', { value: r }, `${r}p`)));
+  res.value = p.res;
+  const fps = h('select', { onchange: () => { p.fps = +fps.value; save(); } }, [30, 60].map((f) => h('option', { value: f }, `${f} fps`)));
+  fps.value = p.fps;
+  const br = h('input', { type: 'number', min: 500, max: 50000, step: 500, value: p.bitrate,
+    onchange: () => { p.bitrate = Math.max(500, Math.min(50000, +br.value || DEFAULT_BITRATE[p.res])); br.value = p.bitrate; save(); } });
+  const codec = h('select', { onchange: () => { p.codec = codec.value; save(); } },
+    [['auto', 'Auto (H.265 if this browser can)'], ['h264', 'H264'], ['h265', 'H265'], ['h265hdr', 'H265 HDR']].map(([v, t]) => h('option', { value: v }, t)));
+  codec.value = p.codec;
+  const quick = h('select', { onchange: () => {
+    const q = QUALITY_LADDER[+quick.value]; if (!q) return;
+    Object.assign(p, { res: q.res, fps: q.fps, bitrate: q.bitrate }); res.value = p.res; fps.value = p.fps; br.value = p.bitrate; save(); quick.value = '';
+  } }, h('option', { value: '' }, 'Quick preset…'), QUALITY_LADDER.map((q, i) => h('option', { value: i }, q.label)));
+  quick.value = '';
+  return [row('Resolution:', res), row('FPS:', fps), row('Bitrate:', h('span', { class: 'row gap' }, br, 'kbps')), row('Codec:', codec), row('', quick)];
+}
+
+// ------------------------------------------------------------------ tabs
+
+export function renderSettings({ s, root, tabsEl, api, hooks }) {
+  const TABS = {
+    General: () => [
+      row('Action On Disconnect:', select(s, 'actionOnDisconnect', [['ask', 'Ask'], ['sleep', 'Enter Rest Mode'], ['nothing', 'Do Nothing']])),
+      row('Audio/Video:', select(s, 'audioVideo', [['both', 'Audio and Video Enabled'], ['no-audio', 'Audio Disabled'], ['no-video', 'Video Disabled']])),
+      row('Streamer Mode (Hides Info)', check(s, 'streamerMode', hooks.refreshHome), 'Hides console names, IPs and MAC addresses'),
+      row('Stream Menu Shortcut Enabled', check(s, 'menuShortcut')),
+      row('Stream Menu Combo:', select(s, 'menuCombo', [['l1+r1+l3+r3', 'L1+R1+L3+R3'], ['l1+r1+options', 'L1+R1+Options'], ['ps+options', 'PS+Options'], ['l3+r3', 'L3+R3']])),
+    ],
+    Video: () => [
+      row('Hardware Decoder:', select(s, 'hwDecoder', [['auto', 'Auto'], ['hardware', 'Hardware only'], ['software', 'Software only']]),
+        'WebCodecs decode in the browser'),
+      row('Window Type:', select(s, 'windowType', [['fit', 'Fit (letterbox)'], ['zoom', 'Zoom (fill, crop edges)'], ['stretch', 'Stretch']], hooks.applyVideoLayout)),
+      row('Start Stream in Fullscreen', check(s, 'autoFullscreen')),
+      row('Toggle Fullscreen on Double-click:', check(s, 'dblClickFullscreen')),
+      row('Hide Cursor during Stream', check(s, 'hideCursor')),
+    ],
+    Stream: () => {
+      const which = h('select', {}, h('option', { value: 'local' }, 'Local'), h('option', { value: 'remote' }, 'Remote'));
+      const box = h('div');
+      const draw = () => box.replaceChildren(...profileEditor(s, which.value));
+      which.onchange = draw;
+      which.value = hooks.network() === 'remote' ? 'remote' : 'local';
+      draw();
+      return [
+        row('Use Profile:', select(s, 'useProfile', [['auto', 'Auto (Local on LAN, Remote over VPN)'], ['local', 'Always Local'], ['remote', 'Always Remote']]),
+          `This browser is on: ${hooks.network() === 'remote' ? 'Remote (VPN)' : 'Local (LAN)'}`),
+        row('Settings for:', which), box,
+        row('Drop quality automatically', check(s, 'autoDown'), 'Reconnects one step lower if the network can’t keep up (cellular)'),
+      ];
+    },
+    'Audio/Wifi': () => {
+      const dev = h('select', { onchange: () => { s.outputDevice = dev.value; saveSettings(s); } }, h('option', { value: '' }, 'Auto'));
+      navigator.mediaDevices?.enumerateDevices?.().then((ds) => {
+        ds.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default')
+          .forEach((d, i) => dev.append(h('option', { value: d.deviceId }, d.label || `Output ${i + 1}`)));
+        dev.value = s.outputDevice;
+      }).catch(() => {});
+      const canPick = 'setSinkId' in AudioContext.prototype;
+      return [
+        row('Output Device:', canPick ? dev : h('span', { class: 'muted' }, 'Not supported in this browser')),
+        row('Audio Buffer Size:', range(s, 'audioBuffer', 20, 200, 10, (v) => `${v} ms`)),
+        row('Audio Volume:', range(s, 'volume', 0, 100, 5, (v) => `${v}%`)),
+        row('Weak Wifi Notification:', range(s, 'weakWifi', 1, 20, 1, (v) => `>= ${v}% dropped packets`)),
+        row('Packet Loss Reported Max:', range(s, 'packetLossMax', 1, 20, 1, (v) => `${v}% packet loss`)),
+        row('Request IDR Frame on FEC Failure', check(s, 'idrOnFec')),
+        row('Show Stream Stats During Gameplay', check(s, 'showStats')),
+      ];
+    },
+    Consoles: () => hooks.consolesTab(h),
+    Keys: () => {
+      const rows = ACTIONS.map(([id, label]) => {
+        const b = h('button', { class: 'keycap', onclick: () => {
+          b.textContent = 'Press a key… (Esc clears)';
+          const onKey = (e) => {
+            e.preventDefault(); e.stopPropagation();
+            window.removeEventListener('keydown', onKey, true);
+            for (const k of Object.keys(s.keys)) if (s.keys[k] === e.code && k !== id) s.keys[k] = '';
+            s.keys[id] = e.code === 'Escape' ? '' : e.code;
+            saveSettings(s); hooks.rerender();
+          };
+          window.addEventListener('keydown', onKey, true);
+        } }, s.keys[id] || '—');
+        return row(label, b);
+      });
+      return [
+        h('p', { class: 'muted small' }, 'Click a key to change it. Keys are used when “Keyboard as controller” is on (Controllers tab).'),
+        ...rows,
+        h('button', { onclick: () => { s.keys = { ...DEFAULT_KEYS }; saveSettings(s); hooks.rerender(); } }, 'Reset to defaults'),
+      ];
+    },
+    Controllers: () => [
+      h('p', { class: 'controller-label muted' }),
+      hooks.hidButton(),
+      row('Keyboard as controller', check(s, 'keyboardAsController')),
+      row('Enable Mouse Touchpad', check(s, 'mouseTouchpad'), 'Mouse or finger on the video acts as the touchpad; right-click or two-finger tap clicks it'),
+      row('Buttons By Position:', check(s, 'buttonsByPosition'), 'Use buttons by position instead of by label (Nintendo-style pads)'),
+      row('Rumble Haptics:', select(s, 'rumble', [['off', 'Off'], ['weak', 'Weak'], ['normal', 'Normal'], ['strong', 'Strong']])),
+    ],
+    Config: () => hooks.configTab(h),
+  };
+
+  let current = hooks.initialTab || 'General';
+  function draw() {
+    tabsEl.replaceChildren(...Object.keys(TABS).map((t) =>
+      h('button', { role: 'tab', 'aria-selected': t === current ? 'true' : 'false', class: t === current ? 'active' : '', onclick: () => { current = t; draw(); } }, t)));
+    const body = TABS[current]();
+    Promise.resolve(body).then((b) => { root.replaceChildren(...[].concat(b)); hooks.afterRender?.(); });
+  }
+  hooks.rerender = draw;
+  draw();
+  return { show: (t) => { current = t; draw(); } };
+}
+
+export { h };
