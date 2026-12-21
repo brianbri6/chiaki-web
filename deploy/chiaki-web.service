@@ -7,7 +7,7 @@ Wants=network-online.target
 User=chiaki-web
 Group=chiaki-web
 WorkingDirectory=/opt/chiaki-web/server
-ExecStart=/usr/bin/node /opt/chiaki-web/server/server.js
+ExecStart=/usr/bin/env node /opt/chiaki-web/server/server.js
 Restart=on-failure
 RestartSec=3
 # Streaming threads should win over background work (matters on a Pi 3B+)

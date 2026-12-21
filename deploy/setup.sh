@@ -27,9 +27,17 @@ fi
 
 echo "==> Packages"
 apt-get update
+# Use an existing Node.js >= 18 (e.g. NodeSource, which bundles npm and conflicts
+# with Ubuntu's separate npm package); otherwise install Ubuntu's nodejs + npm.
+NODE_PKGS="nodejs npm"
+if command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 \
+   && [ "$(node -p 'process.versions.node.split(".")[0]')" -ge 18 ]; then
+  echo "==> Using installed Node.js $(node -v)"
+  NODE_PKGS=""
+fi
 apt-get install -y build-essential cmake git pkg-config python3 python3-protobuf protobuf-compiler \
   libssl-dev libopus-dev libjson-c-dev libminiupnpc-dev libevent-dev zlib1g-dev \
-  nodejs npm caddy
+  caddy $NODE_PKGS
 
 echo "==> Service user and files"
 id chiaki-web >/dev/null 2>&1 || useradd --system --home "$DEST" --shell /usr/sbin/nologin chiaki-web
