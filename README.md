@@ -166,8 +166,12 @@ resolution, fps and bitrate yourself.
 | Any controller, Android Chrome / Quest Browser | Gamepad API: buttons, sticks, analog triggers, basic rumble. Android has no WebHID, so no touchpad, motion or adaptive triggers there |
 | No controller | Keyboard (press **?** in the stream view for the key map) |
 
-Not supported anywhere: DualSense voice-coil haptics (the PS5 sends them as an audio stream; rumble is
-emulated from the rumble events instead), and the controller's mic and speaker.
+**Vibration:** many PS5 games send DualSense vibration as a haptics audio stream rather than as plain
+rumble. chiaki-webd converts that stream into rumble the same way chiaki-ng's desktop app does for
+non-DualSense pads, and plays it on any controller's motors: an Xbox pad through the Gamepad API, or a
+DualSense over WebHID. Rumble Haptics (Controllers tab) scales it like chiaki-ng. Controllers → *Test
+rumble* checks whether your browser can vibrate the controller at all. Not supported anywhere: true
+DualSense voice-coil haptics, and the controller's mic and speaker.
 
 ## Touch controls
 

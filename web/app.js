@@ -291,6 +291,7 @@ async function openSettings(tab) {
       applyVideoLayout,
       afterRender: updateControllerLabel,
       hidButton: () => h('button', { hidden: !DualSenseHID.supported(), onclick: connectHid }, 'Connect DualSense (USB / Bluetooth)'),
+      testRumble,
       consolesTab,
       configTab,
     },
@@ -369,6 +370,25 @@ async function configTab() {
       h('button', { onclick: async () => { await api('/api/logout', { method: 'POST' }); show('login-view'); } }, 'Sign out')),
     h('p', { class: 'muted small' }, 'chiaki-web, built on chiaki-ng’s core library. AGPL-3.0.'),
   ];
+}
+
+// Controllers → Test rumble: checks the browser ↔ controller part on its own
+async function testRumble() {
+  if (input.hid?.device) {
+    input.hid.setRumble(200, 200);
+    setTimeout(() => input.hid?.setRumble(0, 0), 600);
+    toast(`Rumbling ${input.hid.name} for 0.6 s`);
+    return;
+  }
+  const gp = [...navigator.getGamepads()].find((g) => g && g.connected);
+  if (!gp) { toast('No controller found. Press a button on it first so the browser sees it.'); return; }
+  if (!gp.vibrationActuator) { toast(`This browser doesn’t support vibration for “${gp.id}”.`, 6000); return; }
+  try {
+    const r = await gp.vibrationActuator.playEffect('dual-rumble', { duration: 600, strongMagnitude: 0.8, weakMagnitude: 0.8 });
+    toast(r === 'complete' ? 'Rumble sent. If the controller didn’t vibrate, this browser/OS can’t drive its motors.' : `Rumble result: ${r}`, 6000);
+  } catch (e) {
+    toast(`Rumble failed: ${e.message}`, 6000);
+  }
 }
 
 async function changePassword() {
@@ -542,6 +562,8 @@ $('video').addEventListener('contextmenu', (e) => { if (s.mouseTouchpad) e.preve
 
 let session = null;
 let sessionOverride = null; // quality picked from the in-stream menu, this connection only
+// chiaki-ng PushHapticsFrame: Very weak /5, Weak /2, Normal, Strong x2, Very Strong x5
+const HAPTIC_SCALE = { off: 0, veryweak: 0.2, weak: 0.5, normal: 1, strong: 2, verystrong: 5 };
 const RUMBLE_SCALE = { off: 0, veryweak: 0.25, weak: 0.5, normal: 1, strong: 1.6, verystrong: 2.4 };
 
 function activeBaseProfile() {
@@ -789,6 +811,15 @@ class StreamSession {
         const k = RUMBLE_SCALE[s.rumble] ?? 1;
         const l = Math.min(255, Math.round(ev.left * k)), r = Math.min(255, Math.round(ev.right * k));
         if (input.hid?.device) input.hid.setRumble(l, r); else this.gamepadRumble(l, r);
+        break;
+      }
+      case 'haptic_rumble': {
+        // DualSense haptics converted to rumble on the server; scaled like chiaki-ng's Rumble Haptics
+        const k = HAPTIC_SCALE[s.rumble] ?? 1;
+        let v = Math.min(65535, Math.round(ev.strength * k));
+        if (v > 0 && v < 512) v = 512; // chiaki-ng's minimum for pads that drop the low bits
+        const b = Math.round(v / 257);
+        if (input.hid?.device) input.hid.setRumble(b, b); else this.gamepadRumble(b, b);
         break;
       }
       case 'triggers': if (input.hid?.device) input.hid.setTriggers(ev.type_left, ev.left, ev.type_right, ev.right); break;

@@ -255,6 +255,84 @@ static void audio_frame_cb(uint8_t *buf, size_t buf_size, void *user)
 	write_frame(OUT_AUDIO, NULL, 0, buf, buf_size);
 }
 
+// ---------------------------------------------------------------- haptics -> rumble
+// PS5 games that support the DualSense send vibration as a stereo 16-bit
+// "haptics audio" stream instead of (or as well as) rumble events. A browser
+// can't play that on the controller's actuators, so convert it to rumble the
+// same way chiaki-ng's desktop app does for non-DualSense pads
+// (StreamSession::PushHapticsFrame / ConnectRumbleHaptics):
+//   per frame: strength = max(avg|L|*2, avg|R|*2), ignored below 100
+//   every 30 ms: average of up to 3 queued frames -> one rumble update
+// Intensity (Rumble Haptics setting) is applied in the browser.
+
+#define HAPTIC_RUMBLE_MIN_STRENGTH 100
+#define RUMBLE_HAPTICS_PACKETS_PER_RUMBLE 3
+#define HAPTIC_QUEUE 64
+
+static pthread_mutex_t g_haptic_mutex = PTHREAD_MUTEX_INITIALIZER;
+static uint16_t g_haptic_queue[HAPTIC_QUEUE];
+static int g_haptic_head = 0, g_haptic_count = 0;
+static volatile bool g_haptic_run = false;
+
+static void haptics_frame_cb(uint8_t *buf, size_t buf_size, void *user)
+{
+	(void)user;
+	const size_t sample = 2 * sizeof(int16_t);
+	if(buf_size == 0 || buf_size % sample)
+		return;
+	size_t n = buf_size / sample;
+	uint32_t suml = 0, sumr = 0;
+	for(size_t i = 0; i < n; i++)
+	{
+		int16_t l, r;
+		memcpy(&l, buf + i * sample, sizeof(l));
+		memcpy(&r, buf + i * sample + sizeof(l), sizeof(r));
+		suml += (uint32_t)abs(l) * 2;
+		sumr += (uint32_t)abs(r) * 2;
+	}
+	uint32_t left = suml / n, right = sumr / n;
+	if(left <= HAPTIC_RUMBLE_MIN_STRENGTH) left = 0;
+	if(right <= HAPTIC_RUMBLE_MIN_STRENGTH) right = 0;
+	if(!left && !right)
+		return; // like chiaki-ng: silent frames aren't queued
+	uint32_t strength = left > right ? left : right;
+	if(strength > UINT16_MAX) strength = UINT16_MAX;
+	pthread_mutex_lock(&g_haptic_mutex);
+	if(g_haptic_count == HAPTIC_QUEUE) // drop oldest rather than lag behind
+	{
+		g_haptic_head = (g_haptic_head + 1) % HAPTIC_QUEUE;
+		g_haptic_count--;
+	}
+	g_haptic_queue[(g_haptic_head + g_haptic_count) % HAPTIC_QUEUE] = (uint16_t)strength;
+	g_haptic_count++;
+	pthread_mutex_unlock(&g_haptic_mutex);
+}
+
+static void *haptic_rumble_thread(void *arg)
+{
+	(void)arg;
+	bool on = false;
+	while(g_haptic_run)
+	{
+		struct timespec ts = { 0, RUMBLE_HAPTICS_PACKETS_PER_RUMBLE * 10 * 1000 * 1000 };
+		nanosleep(&ts, NULL);
+		uint32_t sum = 0;
+		pthread_mutex_lock(&g_haptic_mutex);
+		for(int i = 0; i < RUMBLE_HAPTICS_PACKETS_PER_RUMBLE && g_haptic_count > 0; i++)
+		{
+			sum += g_haptic_queue[g_haptic_head];
+			g_haptic_head = (g_haptic_head + 1) % HAPTIC_QUEUE;
+			g_haptic_count--;
+		}
+		pthread_mutex_unlock(&g_haptic_mutex);
+		uint32_t strength = sum / RUMBLE_HAPTICS_PACKETS_PER_RUMBLE;
+		if(strength > 0 || on)
+			emit_event("{\"type\":\"haptic_rumble\",\"strength\":%u}", strength);
+		on = strength > 0;
+	}
+	return NULL;
+}
+
 // ---------------------------------------------------------------- session events
 
 static ChiakiSession g_session;
@@ -547,6 +625,9 @@ static int cmd_stream(int argc, char **argv)
 	audio_sink.header_cb = audio_header_cb;
 	audio_sink.frame_cb = audio_frame_cb;
 	chiaki_session_set_audio_sink(&g_session, &audio_sink);
+	ChiakiAudioSink haptics_sink = { 0 };
+	haptics_sink.frame_cb = haptics_frame_cb;
+	chiaki_session_set_haptics_sink(&g_session, &haptics_sink);
 	chiaki_session_set_video_sample_cb(&g_session, video_cb, NULL);
 	chiaki_session_set_event_cb(&g_session, event_cb, NULL);
 
@@ -565,8 +646,13 @@ static int cmd_stream(int argc, char **argv)
 	pthread_t in_thread;
 	pthread_create(&in_thread, NULL, stdin_thread, NULL);
 	pthread_detach(in_thread);
+	pthread_t hr_thread;
+	g_haptic_run = true;
+	pthread_create(&hr_thread, NULL, haptic_rumble_thread, NULL);
 
 	chiaki_session_join(&g_session);
+	g_haptic_run = false;
+	pthread_join(hr_thread, NULL);
 	chiaki_session_fini(&g_session);
 	free(g_video.header);
 	return 0;

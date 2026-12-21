@@ -244,6 +244,7 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
       row('Keyboard as controller', check(s, 'keyboardAsController')),
       row('Enable Mouse Touchpad', check(s, 'mouseTouchpad'), 'Mouse or finger on the video acts as the touchpad; right-click or two-finger tap clicks it'),
       row('Buttons By Position:', check(s, 'buttonsByPosition'), 'Use buttons by position instead of by label (Nintendo-style pads)'),
+      row('Test rumble', h('button', { onclick: () => hooks.testRumble() }, 'Vibrate 0.6 s'), 'Checks whether this browser can vibrate your controller'),
       row('Rumble Haptics:', select(s, 'rumble', [['off', 'Off'], ['veryweak', 'Very weak'], ['weak', 'Weak'], ['normal', 'Normal'], ['strong', 'Strong'], ['verystrong', 'Very Strong']])),
       row('Invert Gyro', check(s, 'gyroInverted'), 'Flip motion controls (DualSense over WebHID)'),
     ],
