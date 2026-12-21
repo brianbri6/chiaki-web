@@ -76,6 +76,7 @@ export class DualSenseHID {
     // Bluetooth exposes a 0x31 input report; USB uses 0x01 with 63 data bytes.
     this.bluetooth = device.collections.some((c) => (c.inputReports || []).some((r) => r.reportId === 0x31));
     await this.loadCalibration(); // on BT this also switches the pad to full reports
+    await this.loadFirmware();
     device.addEventListener('inputreport', (e) => this.handleInput(e));
     navigator.hid.addEventListener('disconnect', (e) => {
       if (e.device === this.device) { this.device = null; this.onDisconnect?.(); }
@@ -84,8 +85,22 @@ export class DualSenseHID {
     return this;
   }
 
+  get firmwareText() { return this.firmware ? `${this.firmware >> 8}.${(this.firmware & 0xff).toString(16).padStart(2, '0')}` : 'unknown'; }
+
   get name() {
     return `${this.device?.productId === 0x0df2 ? 'DualSense Edge' : 'DualSense'} (${this.bluetooth ? 'Bluetooth' : 'USB'})`;
+  }
+
+  // Firmware version decides the rumble method, like SDL's HIDAPI PS5 driver
+  // (which chiaki-ng uses): feature report 0x20, bytes 44-45. 2.24+ firmware
+  // and the DualSense Edge use "improved rumble emulation" (byte 38 bit 2).
+  async loadFirmware() {
+    this.firmware = 0;
+    try {
+      const v = await this.device.receiveFeatureReport(0x20);
+      if (v.byteLength >= 46) this.firmware = v.getUint8(44) | (v.getUint8(45) << 8);
+    } catch {}
+    this.enhancedRumble = this.device.productId === 0x0df2 || this.firmware === 0 || this.firmware >= 0x0224;
   }
 
   async loadCalibration() {
@@ -206,11 +221,20 @@ export class DualSenseHID {
   buildCommon() {
     const c = new Uint8Array(47);
     const o = this.out;
-    if (o.rumbleDirty) {
-      c[0] |= 0x01 | 0x02; // compatible vibration + haptics select
-      c[2] = o.motorRight; c[3] = o.motorLeft;
-      o.rumbleDirty = false;
+    if (o.motorLeft || o.motorRight) {
+      // Same as SDL_hidapi_ps5.c: rumble emulation only while rumbling, and
+      // "disable audio haptics" (0x02) only then. Leaving the rumble bits off
+      // restores audio haptics, so USB haptics audio keeps working between rumbles.
+      if (this.enhancedRumble) {
+        c[38] |= 0x04; // improved rumble emulation (firmware 2.24+, Edge)
+        c[2] = o.motorRight; c[3] = o.motorLeft;
+      } else {
+        c[0] |= 0x01; // rumble emulation; halved to match Xbox strength, like SDL
+        c[2] = o.motorRight >> 1; c[3] = o.motorLeft >> 1;
+      }
+      c[0] |= 0x02; // disable audio haptics (only while rumbling)
     }
+    o.rumbleDirty = false;
     if (o.trigRight) { c[0] |= 0x04; c.set(o.trigRight, 10); o.trigRight = null; }
     if (o.trigLeft) { c[0] |= 0x08; c.set(o.trigLeft, 21); o.trigLeft = null; }
     if (!o.setupSent) { c[38] |= 0x02; c[41] = 0x02; o.setupSent = true; } // stop the blue boot animation
