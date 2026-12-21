@@ -614,6 +614,15 @@ const audioOut = {
   reset() { this.player?.port.postMessage({ reset: true }); },
 };
 
+let rumblePad = null;
+function stopGamepadRumble() {
+  const a = rumblePad?.vibrationActuator;
+  rumblePad = null;
+  if (!a) return;
+  if (a.reset) a.reset().catch(() => {});
+  else a.playEffect('dual-rumble', { duration: 1, strongMagnitude: 0, weakMagnitude: 0 }).catch(() => {});
+}
+
 const audioEnabled = () => s.audioVideo !== 'no-audio' && s.audioVideo !== 'neither';
 const videoEnabled = () => s.audioVideo !== 'no-video' && s.audioVideo !== 'neither';
 const profileLabel = (p) => `${p.res}p${p.fps} · ${(p.bitrate / 1000).toFixed(1)} Mbps`;
@@ -726,6 +735,7 @@ class StreamSession {
     if (old && !old.firstFrame) setStatus(`${reason || 'Switching'} to ${profileLabel(profile)}…`);
     setStatus(`${reason || 'Switching'} to ${profileLabel(profile)}…`, true);
     input.hid?.resetEffects();
+    stopGamepadRumble();
     await this.closeConn(old);
     if (this.tornDown) return;
     audioOut.reset();
@@ -800,11 +810,16 @@ class StreamSession {
     c.resolve(true);
   }
 
+  // Same as chiaki-ng desktop (SDL_GameControllerRumble(..., 5000)): each rumble
+  // event runs for up to 5 s, and the PS5 sends (0, 0) when it should stop.
   gamepadRumble(left, right) {
-    if (!left && !right && !this.rumbling) return;
-    this.rumbling = !!(left || right);
-    const gp = [...navigator.getGamepads()].find((g) => g?.vibrationActuator);
-    gp?.vibrationActuator.playEffect('dual-rumble', { duration: 150, strongMagnitude: left / 255, weakMagnitude: right / 255 }).catch(() => {});
+    if (!left && !right) { stopGamepadRumble(); return; }
+    const gp = [...navigator.getGamepads()].find((g) => g?.connected && g.vibrationActuator);
+    if (!gp) return;
+    rumblePad = gp;
+    gp.vibrationActuator.playEffect('dual-rumble', {
+      startDelay: 0, duration: 5000, strongMagnitude: left / 255, weakMagnitude: right / 255,
+    }).catch(() => {});
   }
 
   onCongestion() {
@@ -970,6 +985,7 @@ class StreamSession {
     try { this.wakeLock?.release(); } catch {}
     audioOut.reset();
     input.hid?.resetEffects();
+    stopGamepadRumble();
     touch.releaseAll();
     if (session === this) session = null;
     sessionOverride = null;
