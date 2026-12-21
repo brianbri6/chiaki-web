@@ -68,7 +68,8 @@ export const DEFAULTS = {
   gyroInverted: false,
   dualsenseHaptics: 'audio',      // audio (USB haptics, like chiaki-ng) | rumble
   hapticIntensity: 100,           // % (chiaki-ng "True Haptics Intensity" / haptic_override)
-  touchControls: 'auto',          // auto (touchscreen, no controller) | on | touchpad | off
+  touchControls: 'auto',
+  preferredController: 'auto',    // auto | dualsense | gp:<Gamepad id>          // auto (touchscreen, no controller) | on | touchpad | off
 };
 
 const KEY = 'cw.settings';
@@ -241,6 +242,8 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
     Controllers: () => [
       h('p', { class: 'controller-label muted' }),
       hooks.hidButton(),
+      row('Default Controller:', select(s, 'preferredController', hooks.controllerChoices()),
+        'Which pad controls the PS5 when several are connected. Press a button on a pad if it isn’t listed.'),
       row('On-Screen Controls:', select(s, 'touchControls', [['auto', 'Auto (touchscreen without a controller)'], ['on', 'Always on'], ['touchpad', 'Touchpad Only'], ['off', 'Off']]),
         'The touch controller from chiaki-ng Android. Can also be toggled from the stream menu.'),
       row('Keyboard as controller', check(s, 'keyboardAsController')),

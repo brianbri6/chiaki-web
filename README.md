@@ -161,10 +161,21 @@ resolution, fps and bitrate yourself.
 
 | Setup | What works |
 |---|---|
-| **DualSense over USB, desktop Chrome/Edge** (click *Connect DualSense*) | Everything below via WebHID: buttons, sticks, analog triggers, **touchpad, gyro/accel (motion), rumble, adaptive triggers, light bar, player LEDs**. Chrome reconnects automatically after the first grant. |
+| **DualSense over USB, desktop Chrome/Edge** (tap *DualSense detected: enable full support* once; after that it attaches by itself) | Everything below via WebHID: buttons, sticks, analog triggers, **touchpad, gyro/accel (motion), rumble, adaptive triggers, light bar, player LEDs**. Chrome reconnects automatically after the first grant. |
 | DualSense over Bluetooth, desktop Chrome/Edge | Same as USB through WebHID (Bluetooth report format with CRC is handled) |
 | Any controller, Android Chrome / Quest Browser | Gamepad API: buttons, sticks, analog triggers, basic rumble. Android has no WebHID, so no touchpad, motion or adaptive triggers there |
 | No controller | Keyboard (press **?** in the stream view for the key map) |
+
+**Detecting controllers:**
+
+- **First time:** when a DualSense appears as a gamepad, chiaki-web shows a *DualSense detected: enable
+  full support* button on the home screen and in the stream menu. The browser needs one tap to allow it.
+- **After that:** it attaches by itself on page load and whenever it's plugged in.
+- **Fallback:** if its WebHID reports stop arriving (for example another app is holding the controller),
+  input falls back to the normal Gamepad API, so the controls never go dead.
+- **Several controllers:** *Settings → Controllers → Default Controller* chooses which one drives the PS5.
+  *Auto* uses the one you touched last, with the DualSense preferred; you can also pick a specific pad.
+  Browsers only list a gamepad after you press a button on it.
 
 **DualSense haptics over USB:** these work like chiaki-ng's desktop app. The PS5's haptics audio is
 played on the controller's own 4-channel USB audio device (channels 3 and 4 drive the voice-coil

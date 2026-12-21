@@ -56,6 +56,10 @@ export class DualSenseHID {
 
   static supported() { return 'hid' in navigator; }
 
+  static isDualSense(d) { return d?.vendorId === SONY && DS_PIDS.includes(d.productId); }
+  // Gamepad API entry of a DualSense ("... Vendor: 054c Product: 0ce6" / "DualSense Wireless Controller")
+  static isDualSenseGamepad(gp) { return !!gp && (/054c/i.test(gp.id) && /0ce6|0df2/i.test(gp.id) || /DualSense/i.test(gp.id)); }
+
   // Reconnect to a controller the user already granted, without a prompt.
   static async findGranted() {
     if (!DualSenseHID.supported()) return null;
@@ -72,17 +76,32 @@ export class DualSenseHID {
 
   async open(device) {
     this.device = device;
+    this.lastReport = 0;
     if (!device.opened) await device.open();
     // Bluetooth exposes a 0x31 input report; USB uses 0x01 with 63 data bytes.
     this.bluetooth = device.collections.some((c) => (c.inputReports || []).some((r) => r.reportId === 0x31));
-    await this.loadCalibration(); // on BT this also switches the pad to full reports
-    await this.loadFirmware();
-    device.addEventListener('inputreport', (e) => this.handleInput(e));
-    navigator.hid.addEventListener('disconnect', (e) => {
-      if (e.device === this.device) { this.device = null; this.onDisconnect?.(); }
-    });
+    // Listen before anything else, so controls work immediately even if a
+    // feature-report read below is slow; calibration/firmware fill in after.
+    this.onReport = (e) => this.handleInput(e);
+    device.addEventListener('inputreport', this.onReport);
+    this.onHidDisconnect = (e) => { if (e.device === this.device) { this.detach(); this.onDisconnect?.(); } };
+    navigator.hid.addEventListener('disconnect', this.onHidDisconnect);
+    const withTimeout = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
+    // both reads at once, bounded: a controller that doesn't answer must not hold up the connection
+    await Promise.all([withTimeout(this.loadCalibration(), 1000), withTimeout(this.loadFirmware(), 1000)]);
+    if (!this.calib) this.calib = { gyro: [0, 1, 2].map(() => ({ bias: 0, numer: 1, denom: 1 })), acc: [0, 1, 2].map(() => ({ bias: 0, numer: 1, denom: 1 })) };
+    if (this.enhancedRumble === undefined) this.enhancedRumble = true;
     this.queueOutput();
     return this;
+  }
+
+  // reports arriving right now? (if not, the app falls back to the Gamepad API)
+  get fresh() { return !!this.device && performance.now() - this.lastReport < 400; }
+
+  detach() {
+    try { this.device?.removeEventListener('inputreport', this.onReport); } catch {}
+    try { navigator.hid.removeEventListener('disconnect', this.onHidDisconnect); } catch {}
+    this.device = null;
   }
 
   get firmwareText() { return this.firmware ? `${this.firmware >> 8}.${(this.firmware & 0xff).toString(16).padStart(2, '0')}` : 'unknown'; }
@@ -141,6 +160,7 @@ export class DualSenseHID {
     if (e.reportId === 0x01 && d.byteLength >= 63) o = 0;          // USB full report
     else if (e.reportId === 0x31 && d.byteLength >= 64) o = 1;     // BT full report
     else return;                                                    // BT simple report: ignore until switched
+    this.lastReport = performance.now();
 
     const u8 = (i) => d.getUint8(o + i);
     const s16 = (i) => d.getInt16(o + i, true);
@@ -269,7 +289,8 @@ export class DualSenseHID {
 
   async close() {
     try { this.resetEffects(); await this.flush(); } catch {}
-    try { await this.device?.close(); } catch {}
-    this.device = null;
+    const dev = this.device;
+    this.detach();
+    try { await dev?.close(); } catch {}
   }
 }

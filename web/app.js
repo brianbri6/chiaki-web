@@ -293,6 +293,13 @@ async function openSettings(tab) {
       afterRender: updateControllerLabel,
       hidButton: () => h('button', { hidden: !DualSenseHID.supported(), onclick: connectHid }, 'Connect DualSense (USB / Bluetooth)'),
       testRumble,
+      controllerChoices: () => {
+        const list = [['auto', 'Auto (last used, DualSense first)']];
+        if (DualSenseHID.supported() || connectedPads().some((g) => padKey(g) === 'dualsense')) list.push(['dualsense', `DualSense${input.hid?.device ? ` (${input.hid.bluetooth ? 'Bluetooth' : 'USB'}, connected)` : ''}`]);
+        for (const g of connectedPads()) if (padKey(g) !== 'dualsense' && !list.some(([k]) => k === padKey(g))) list.push([padKey(g), padName(g)]);
+        if (s.preferredController?.startsWith('gp:') && !list.some(([k]) => k === s.preferredController)) list.push([s.preferredController, `${s.preferredController.slice(3).replace(/\s*\(.*?\)\s*/g, ' ').trim()} (not connected)`]);
+        return list;
+      },
       enableAndTestHaptics,
       hapticsStatus: () => (haptics.active ? `On: ${haptics.device.label}` : !input.hid?.device ? 'Connect the DualSense by USB first'
         : input.hid.bluetooth ? 'Bluetooth: rumble emulation (haptics audio needs USB)' : 'Off (rumble emulation)'),
@@ -379,13 +386,14 @@ async function configTab() {
 
 // Controllers → Test rumble: checks the browser ↔ controller part on its own
 async function testRumble() {
-  if (input.hid?.device) {
+  if (rumbleToHid()) {
     input.hid.setRumble(200, 200);
     setTimeout(() => input.hid?.setRumble(0, 0), 600);
     toast(`Rumbling ${input.hid.name} for 0.6 s`);
     return;
   }
-  const gp = [...navigator.getGamepads()].find((g) => g && g.connected);
+  const a = pickController();
+  const gp = a?.kind === 'gp' ? a.gp : connectedPads()[0];
   if (!gp) { toast('No controller found. Press a button on it first so the browser sees it.'); return; }
   if (!gp.vibrationActuator) { toast(`This browser doesn’t support vibration for “${gp.id}”.`, 6000); return; }
   try {
@@ -451,34 +459,112 @@ const input = {
   comboWasDown: false,
 };
 
+// ---- which controller drives the PS5
+// Every connected pad is a candidate: the DualSense over WebHID ("dualsense",
+// used only while its reports are arriving; otherwise its Gamepad API entry
+// stands in for it) and each Gamepad API pad. Settings → Controllers →
+// Default Controller picks one; Auto uses the one you touched last, with the
+// DualSense preferred until something else is used.
+const ctl = { lastActive: new Map(), active: null };
+const padKey = (gp) => (DualSenseHID.isDualSenseGamepad(gp) ? 'dualsense' : `gp:${gp.id}`);
+const connectedPads = () => [...navigator.getGamepads()].filter((g) => g && g.connected);
+const padName = (gp) => gp.id.replace(/\s*\(.*?\)\s*/g, ' ').trim() || 'Gamepad';
+
+function noteGamepadActivity() {
+  const now = performance.now();
+  for (const gp of connectedPads()) {
+    if (gp.buttons.some((x) => x.pressed) || gp.axes.some((a) => Math.abs(a) > 0.35)) ctl.lastActive.set(padKey(gp), now);
+  }
+}
+function noteHidActivity(st) {
+  if (st.buttons || st.l2 > 20 || st.r2 > 20 || Math.abs(st.lx) > 11000 || Math.abs(st.ly) > 11000
+    || Math.abs(st.rx) > 11000 || Math.abs(st.ry) > 11000 || st.touches.some((t) => t.active)) ctl.lastActive.set('dualsense', performance.now());
+}
+
+function resolveController(key, pads) {
+  if (key === 'dualsense') {
+    if (input.hid?.fresh) return { key, kind: 'hid' };
+    const gp = pads.find((g) => padKey(g) === 'dualsense');
+    return gp ? { key, kind: 'gp', gp } : null;
+  }
+  const gp = pads.find((g) => padKey(g) === key);
+  return gp ? { key, kind: 'gp', gp } : null;
+}
+
+function pickController() {
+  const pads = connectedPads();
+  if (s.preferredController && s.preferredController !== 'auto') {
+    const c = resolveController(s.preferredController, pads);
+    if (c) return c;
+  }
+  const keys = [];
+  if (input.hid?.device || pads.some((g) => padKey(g) === 'dualsense')) keys.push('dualsense');
+  for (const g of pads) if (!keys.includes(padKey(g))) keys.push(padKey(g));
+  // most recently used first; ties keep order (DualSense first)
+  keys.sort((x, y) => (ctl.lastActive.get(y) ?? -1) - (ctl.lastActive.get(x) ?? -1));
+  for (const k of keys) { const c = resolveController(k, pads); if (c) return c; }
+  return null;
+}
+
 function updateControllerLabel() {
-  const gp = [...navigator.getGamepads()].filter(Boolean);
+  const pads = connectedPads();
+  const c = ctl.active || pickController();
   let txt = s.keyboardAsController ? 'No controller · keyboard works' : 'No controller';
-  if (input.hid?.device) txt = `${input.hid.name} · full support`;
-  else if (gp.length) txt = `${gp[0].id.replace(/\(.*?\)/g, '').trim()} · buttons & sticks`;
+  if (c?.kind === 'hid') txt = `${input.hid.name} · full support`;
+  else if (c?.kind === 'gp') txt = `${padName(c.gp)} · buttons & sticks${input.hid?.device && c.key === 'dualsense' ? ' (WebHID not responding)' : ''}`;
+  const others = pads.length + (input.hid?.device && !pads.some((g) => padKey(g) === 'dualsense') ? 1 : 0) - (c ? 1 : 0);
+  if (c && others > 0) txt += ` · +${others} more`;
   for (const el of document.querySelectorAll('.controller-label')) el.textContent = txt;
-  $('hid-btn').hidden = !DualSenseHID.supported() || !!input.hid?.device;
+  // a DualSense visible as a plain gamepad but not yet allowed for WebHID: offer the one-time tap
+  const dsSeen = pads.some((g) => padKey(g) === 'dualsense');
+  const offer = DualSenseHID.supported() && !input.hid?.device;
+  for (const id of ['hid-btn', 'hid-btn-stream']) {
+    const btn = $(id);
+    if (!btn) continue;
+    btn.hidden = !offer || (id === 'hid-btn-stream' && !dsSeen);
+    btn.textContent = dsSeen ? 'DualSense detected: enable full support' : 'Connect DualSense (USB) for full support';
+    btn.classList.toggle('primary', dsSeen);
+  }
 }
 window.addEventListener('gamepadconnected', updateControllerLabel);
 window.addEventListener('gamepaddisconnected', updateControllerLabel);
+let labelKey = '';
+setInterval(() => {
+  const c = pickController();
+  const k = `${c?.key}|${c?.kind}|${connectedPads().length}|${!!input.hid?.device}`;
+  if (k !== labelKey) { labelKey = k; ctl.active = c; updateControllerLabel(); }
+}, 500);
 
-async function attachHid(device) {
-  const ds = new DualSenseHID({
-    onState: (st) => { input.pad = st; sendPad(); },
-    onMotion: (g, a) => session?.sendMotion(s.gyroInverted ? g.map((x) => -x) : g, a),
-    onDisconnect: () => { input.hid = null; haptics.close(); updateControllerLabel(); updateTouchControls(); toast('DualSense disconnected'); },
-  });
-  await ds.open(device);
-  input.hid = ds;
-  updateControllerLabel();
-  updateTouchControls();
-  toast(`${ds.name} connected: touchpad, motion, rumble and adaptive triggers on`);
+let hidAttaching = null;
+async function attachHid(device, { quiet = false } = {}) {
+  if (input.hid?.device === device) return;
+  if (hidAttaching) return hidAttaching;
+  hidAttaching = (async () => {
+    if (input.hid) { await input.hid.close().catch(() => {}); input.hid = null; }
+    const ds = new DualSenseHID({
+      onState: (st) => { input.pad = st; noteHidActivity(st); sendPad(); },
+      onMotion: (g, a) => { if (ctl.active?.kind === 'hid') session?.sendMotion(s.gyroInverted ? g.map((x) => -x) : g, a); },
+      onDisconnect: () => { if (input.hid === ds) input.hid = null; haptics.close(); updateControllerLabel(); updateTouchControls(); toast('DualSense disconnected'); },
+    });
+    await ds.open(device);
+    input.hid = ds;
+    ctl.lastActive.set('dualsense', performance.now());
+    updateControllerLabel();
+    updateTouchControls();
+    toast(quiet ? `${ds.name} connected` : `${ds.name} connected: touchpad, motion, haptics and adaptive triggers on`);
+    // if no input report arrives, the Gamepad API keeps it usable; say so once
+    setTimeout(() => { if (input.hid === ds && !ds.fresh) toast('DualSense connected, but its WebHID reports aren’t arriving (another app may be holding it). Using basic gamepad input meanwhile.', 9000); }, 2000);
+  })().catch((e) => toast('Could not open the DualSense: ' + e.message, 7000)).finally(() => { hidAttaching = null; });
+  return hidAttaching;
 }
 async function connectHid() {
   try { const dev = await DualSenseHID.request(); if (dev) await attachHid(dev); }
   catch (e) { toast('Could not open controller: ' + e.message); }
 }
 $('hid-btn').addEventListener('click', connectHid);
+$('hid-btn-stream')?.addEventListener('click', connectHid);
+// Auto-detect: a DualSense this site was allowed before attaches by itself when plugged in
+navigator.hid?.addEventListener('connect', (e) => { if (DualSenseHID.isDualSense(e.device) && !input.hid?.device) attachHid(e.device, { quiet: true }); });
 
 const BTN_OF = {
   cross: BTN.CROSS, moon: BTN.MOON, box: BTN.BOX, pyramid: BTN.PYRAMID, up: BTN.UP, down: BTN.DOWN, left: BTN.LEFT, right: BTN.RIGHT,
@@ -486,8 +572,7 @@ const BTN_OF = {
 };
 const NO_TOUCH = () => [{ active: false, x: 0, y: 0 }, { active: false, x: 0, y: 0 }];
 
-function readGamepad() {
-  const gp = [...navigator.getGamepads()].find((g) => g && g.connected);
+function readPad(gp) {
   if (!gp) return null;
   const b = (i) => !!gp.buttons[i]?.pressed;
   const v = (i) => gp.buttons[i]?.value || 0;
@@ -540,7 +625,8 @@ function encodePad(p) {
 
 function sendPad() {
   if (!session) return;
-  let p = input.hid?.device ? { ...input.pad } : readGamepad();
+  const c = ctl.active = pickController();
+  let p = c?.kind === 'hid' ? { ...input.pad } : c?.kind === 'gp' ? readPad(c.gp) : null;
   const kb = readKeyboard();
   if (!p) p = kb || { buttons: 0, l2: 0, r2: 0, lx: 0, ly: 0, rx: 0, ry: 0, touches: NO_TOUCH() };
   else if (kb) p = { ...p, buttons: p.buttons | kb.buttons, l2: Math.max(p.l2, kb.l2), r2: Math.max(p.r2, kb.r2) };
@@ -567,8 +653,10 @@ function sendPad() {
   input.lastSent = key;
   session.sendBinary(enc);
 }
-function inputLoop() { if (!input.hid?.device) sendPad(); requestAnimationFrame(inputLoop); }
-setInterval(() => { if (!input.hid?.device) sendPad(); }, 16);
+// Gamepad API pads must be polled; HID reports push. Poll always so a silent
+// WebHID connection can't block input, and so Auto sees which pad you touch.
+function inputLoop() { noteGamepadActivity(); sendPad(); requestAnimationFrame(inputLoop); }
+setInterval(() => { noteGamepadActivity(); sendPad(); }, 16);
 
 // Mouse / finger as touchpad (Enable Mouse Touchpad)
 function videoPoint(e) {
@@ -677,6 +765,8 @@ const audioOut = {
 };
 
 let rumblePad = null;
+// the DualSense's motors via WebHID when it's the controller in use (even if its input currently comes from the Gamepad API)
+const rumbleToHid = () => !!input.hid?.device && (!ctl.active || ctl.active.key === 'dualsense');
 let hapticsHintShown = false;
 function stopGamepadRumble() {
   const a = rumblePad?.vibrationActuator;
@@ -851,7 +941,7 @@ class StreamSession {
       case 'rumble': {
         const k = RUMBLE_SCALE[s.rumble] ?? 1;
         const l = Math.min(255, Math.round(ev.left * k)), r = Math.min(255, Math.round(ev.right * k));
-        if (input.hid?.device) input.hid.setRumble(l, r); else this.gamepadRumble(l, r);
+        if (rumbleToHid()) input.hid.setRumble(l, r); else this.gamepadRumble(l, r);
         break;
       }
       case 'haptic_rumble': {
@@ -860,7 +950,7 @@ class StreamSession {
         let v = Math.min(65535, Math.round(ev.strength * k));
         if (v > 0 && v < 512) v = 512; // chiaki-ng's minimum for pads that drop the low bits
         const b = Math.round(v / 257);
-        if (input.hid?.device) input.hid.setRumble(b, b); else this.gamepadRumble(b, b);
+        if (rumbleToHid()) input.hid.setRumble(b, b); else this.gamepadRumble(b, b);
         break;
       }
       case 'triggers': if (input.hid?.device) input.hid.setTriggers(ev.type_left, ev.left, ev.type_right, ev.right); break;
@@ -886,8 +976,10 @@ class StreamSession {
   // event runs for up to 5 s, and the PS5 sends (0, 0) when it should stop.
   gamepadRumble(left, right) {
     if (!left && !right) { stopGamepadRumble(); return; }
-    const gp = [...navigator.getGamepads()].find((g) => g?.connected && g.vibrationActuator);
+    const a = ctl.active;
+    const gp = a?.kind === 'gp' && a.gp.vibrationActuator ? a.gp : connectedPads().find((g) => g.vibrationActuator);
     if (!gp) return;
+    if (rumblePad && rumblePad !== gp) stopGamepadRumble();
     rumblePad = gp;
     gp.vibrationActuator.playEffect('dual-rumble', {
       startDelay: 0, duration: 5000, strongMagnitude: left / 255, weakMagnitude: right / 255,
@@ -1182,6 +1274,6 @@ $('stream-view').addEventListener('pointerdown', (e) => {
 
 updateControllerLabel();
 requestAnimationFrame(inputLoop);
-DualSenseHID.findGranted().then((d) => d && attachHid(d)).catch(() => {});
+DualSenseHID.findGranted().then((d) => d && attachHid(d, { quiet: true })).catch(() => {});
 if (!window.isSecureContext) toast('Not a secure context: open this page over HTTPS or streaming won’t work.', 10000);
 boot();
