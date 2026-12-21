@@ -169,6 +169,42 @@ resolution, fps and bitrate yourself.
 Not supported anywhere: DualSense voice-coil haptics (the PS5 sends them as an audio stream; rumble is
 emulated from the rumble events instead), and the controller's mic and speaker.
 
+## Touch controls
+
+These are chiaki-ng Android's on-screen controller, with the same layout, artwork and behavior:
+
+- **Sticks:** they float, starting where your finger lands.
+- **D-pad:** 8 directions with a center deadzone.
+- **Touchpad:** a short tap clicks it, and holding still for half a second keeps it pressed.
+- **Buttons:** the L1/L2/R1/R2 shoulders, face buttons, L3/R3, Create, Options and PS. Each press
+  gives a short vibration.
+
+When they appear:
+
+| Setting (Controllers → On-Screen Controls) | When the controls show |
+|---|---|
+| Auto (default) | On a touchscreen phone or tablet, while no controller is connected. They hide when a gamepad or DualSense connects and come back when it disconnects |
+| Always on | Every time |
+| Touchpad Only | Just a full-size touchpad, like Android's *Touchpad Only* |
+| Off | Never |
+
+During a stream, tap an empty area to open the menu. Its **On-Screen Controls** and **Touchpad Only**
+buttons toggle them for that page.
+
+## Switching quality during a stream
+
+Pick a profile or quality from the stream menu. chiaki-web then:
+
+1. Holds the last frame on screen with a small "Switching…" chip.
+2. Ends the current PS5 session completely, and waits until the server confirms the streamer has exited.
+3. Opens a new session with the new resolution, FPS, bitrate and codec. If the PS5 still reports itself
+   busy, it retries with backoff for up to about 15 seconds.
+4. Replaces the held frame with the first frame of the new stream.
+
+Automatic downgrade on a slow connection uses the same path. If a profile asks for H.265 and the
+browser can't decode it (for example a profile imported from desktop chiaki-ng, opened on a phone),
+the stream switches itself to H.264 instead of failing.
+
 ## Raspberry Pi 3B+ notes
 
 - **Choose the 3B+ over the 3B:** its Ethernet reaches about 300 Mbps, against 100 Mbps on the 3B.
@@ -217,6 +253,11 @@ Verified so far:
   password, LAN discovery, PIN pairing (including the error for a wrong PIN), console PIN
   auto-entry, the login-PIN prompt, all eight settings tabs, key remapping, export, and
   disconnect.
+- Profile switching was tested in Chrome against a simulated PS5 that stays busy after each session:
+  across 70 samples the screen never went black, the old session always ended before the new one
+  started, and the busy retry worked.
+- Touch controls were tested on an emulated touchscreen phone with real multi-touch events: buttons,
+  the D-pad diagonal, a floating stick at the same time as R2, touchpad tap-to-click, and Touchpad Only.
 - Import was checked against files written exactly as each app writes them: chiaki-ng desktop `.ini` and
   legacy `Chiaki.conf` via real Qt `QSettings`, Android JSON in Moshi's format, and Switch `chiaki.conf`.
   All of them were also imported end to end in Chrome.

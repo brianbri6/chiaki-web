@@ -1,5 +1,6 @@
 import { DualSenseHID, BTN } from './dualsense.js';
 import { loadSettings, importSettings, renderSettings, QUALITY_LADDER, ACTIONS, comboMask, h } from './settings.js';
+import { TouchControls, isTouchDevice } from './touch-controls.js';
 
 const $ = (id) => document.getElementById(id);
 const s = loadSettings();
@@ -405,11 +406,12 @@ async function attachHid(device) {
   const ds = new DualSenseHID({
     onState: (st) => { input.pad = st; sendPad(); },
     onMotion: (g, a) => session?.sendMotion(s.gyroInverted ? g.map((x) => -x) : g, a),
-    onDisconnect: () => { input.hid = null; updateControllerLabel(); toast('DualSense disconnected'); },
+    onDisconnect: () => { input.hid = null; updateControllerLabel(); updateTouchControls(); toast('DualSense disconnected'); },
   });
   await ds.open(device);
   input.hid = ds;
   updateControllerLabel();
+  updateTouchControls();
   toast(`${ds.name} connected: touchpad, motion, rumble and adaptive triggers on`);
 }
 async function connectHid() {
@@ -482,7 +484,14 @@ function sendPad() {
   const kb = readKeyboard();
   if (!p) p = kb || { buttons: 0, l2: 0, r2: 0, lx: 0, ly: 0, rx: 0, ry: 0, touches: NO_TOUCH() };
   else if (kb) p = { ...p, buttons: p.buttons | kb.buttons, l2: Math.max(p.l2, kb.l2), r2: Math.max(p.r2, kb.r2) };
-  if (s.mouseTouchpad && input.mouse.active && !p.touches[0].active)
+  if (touch.mode !== 'off') {
+    const t = touch.state;
+    p = { ...p, buttons: p.buttons | t.buttons, l2: Math.max(p.l2, t.l2), r2: Math.max(p.r2, t.r2) };
+    if (t.lx || t.ly) { p.lx = t.lx; p.ly = t.ly; }
+    if (t.rx || t.ry) { p.rx = t.rx; p.ry = t.ry; }
+    if (t.touches.some((x) => x.active)) p.touches = t.touches;
+  }
+  if (s.mouseTouchpad && touch.mode === 'off' && input.mouse.active && !p.touches[0].active)
     p.touches = [{ active: true, x: input.mouse.x, y: input.mouse.y }, p.touches[1]];
   if (input.mouse.click) p.buttons |= BTN.TOUCHPAD;
 
@@ -516,7 +525,7 @@ function videoPoint(e) {
 }
 const pointers = new Set();
 $('video').addEventListener('pointerdown', (e) => {
-  if (!s.mouseTouchpad || !session) return;
+  if (!s.mouseTouchpad || !session || touch.mode !== 'off') return;
   pointers.add(e.pointerId);
   $('video').setPointerCapture(e.pointerId);
   if (e.button === 2 || pointers.size === 2) { input.mouse.click = true; setTimeout(() => { input.mouse.click = false; sendPad(); }, 120); }
@@ -568,6 +577,51 @@ function applyVideoLayout() {
   $('stream-view').classList.toggle('hide-cursor', !!s.hideCursor);
 }
 
+// One AudioContext for the whole page. Browsers only let audio start from a
+// user gesture; creating a new context on every reconnect (profile switch,
+// auto-downgrade) left it suspended, and waiting on resume() hung the switch.
+const audioOut = {
+  actx: null, player: null, gain: null, ready: null,
+  ensure() {
+    if (!this.ready) {
+      this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
+      this.ready = this.actx.audioWorklet.addModule('audio-worklet.js').then(() => {
+        this.player = new AudioWorkletNode(this.actx, 'pcm-player', { outputChannelCount: [2] });
+        this.gain = new GainNode(this.actx, { gain: s.volume / 100 });
+        this.player.connect(this.gain).connect(this.actx.destination);
+      });
+    }
+    // never await resume(): without a gesture it stays pending
+    if (this.actx.state !== 'running') this.actx.resume().catch(() => {});
+    return this.ready.then(async () => {
+      this.gain.gain.value = s.volume / 100;
+      this.player.port.postMessage({ config: { targetMs: s.audioBuffer, maxMs: Math.max(s.audioBuffer * 3, 80) } });
+      await this.applySink();
+    });
+  },
+  async applySink() {
+    if (!this.actx.setSinkId) return;
+    let sink = s.outputDevice;
+    if (!sink && s.outputDeviceName) {
+      const ds = (await navigator.mediaDevices?.enumerateDevices?.().catch(() => [])) || [];
+      sink = (ds.find((d) => d.kind === 'audiooutput' && d.label && (d.label === s.outputDeviceName || d.label.includes(s.outputDeviceName))) || {}).deviceId || '';
+    }
+    if (sink !== this.sink) {
+      this.sink = sink;
+      await this.actx.setSinkId(sink).catch(() => toast('Saved audio output not found, using default'));
+    }
+  },
+  reset() { this.player?.port.postMessage({ reset: true }); },
+};
+
+const audioEnabled = () => s.audioVideo !== 'no-audio' && s.audioVideo !== 'neither';
+const videoEnabled = () => s.audioVideo !== 'no-video' && s.audioVideo !== 'neither';
+const profileLabel = (p) => `${p.res}p${p.fps} · ${(p.bitrate / 1000).toFixed(1)} Mbps`;
+
+// A stream to one console. It owns the screen for its whole life; the
+// connection to the PS5 underneath can be replaced (profile switch,
+// auto-downgrade) without leaving the stream view: the old connection is shut
+// down completely first, then a new one opens while the last frame stays up.
 class StreamSession {
   constructor(consoleId, profile, codec) {
     this.consoleId = consoleId;
@@ -575,37 +629,127 @@ class StreamSession {
     this.codec = codec;
     this.canvas = $('video');
     this.ctx = this.canvas.getContext('2d', { alpha: false, desynchronized: true });
-    this.decoder = null;
-    this.needKey = true;
-    this.audioDecoder = null;
-    this.audioTs = 0;
     this.stats = { frames: 0, bytes: 0, dropped: 0, rtt: 0, congestion: [], lostWindow: [], lastWeakWarn: 0 };
+    this.gen = 0;          // connection generation; events from older ones are ignored
     this.closedByUser = false;
   }
 
   async start() {
     show('stream-view');
     applyVideoLayout();
+    updateTouchControls();
     $('stats').hidden = !s.showStats;
-    $('stream-status').textContent = 'Connecting to PS5…';
-    $('stream-status').hidden = false;
+    // clear any frame left from a previous session
+    this.ctx.fillStyle = '#000'; this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    setStatus('Connecting to PS5…');
     buildProfileMenu(this.profile);
     if (s.autoFullscreen) toggleFullscreen(true);
-    if (s.audioVideo !== 'no-audio' && s.audioVideo !== 'neither') await this.setupAudio().catch((e) => console.warn('audio', e));
-    const p = this.profile;
-    const q = new URLSearchParams({ console: this.consoleId, res: p.res, fps: p.fps, bitrate: p.bitrate, codec: this.codec,
-      loss: (s.packetLossMax / 100).toFixed(2), idr: s.idrOnFec ? '1' : '0' });
-    this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${q}`);
-    this.ws.binaryType = 'arraybuffer';
-    this.ws.onmessage = (e) => (typeof e.data === 'string' ? this.onEvent(JSON.parse(e.data)) : this.onMedia(new Uint8Array(e.data)));
-    this.ws.onclose = () => this.onClosed();
+    if (audioEnabled()) audioOut.ensure().catch((e) => console.warn('audio', e));
     this.pingTimer = setInterval(() => this.sendJson({ cmd: 'ping', t: performance.now() }), 2000);
     this.statsTimer = setInterval(() => this.updateStats(), 1000);
     try { this.wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+    // A PS5 that was just streaming (or just woke up) can refuse for a moment: retry those
+    const retryable = (q) => !q || /in use|busy|session request|timeout|connection refused/i.test(`${q.reason} ${q.detail || ''}`);
+    let ok = false;
+    for (const delay of [0, 1500, 3000, 5000]) {
+      if (delay) {
+        setStatus(`PS5 busy (${this.conn.quit?.reason || 'no answer'}), retrying…`);
+        await new Promise((r) => setTimeout(r, delay));
+      }
+      if (this.tornDown) return;
+      ok = await this.connect();
+      if (ok || this.tornDown || this.switching || !retryable(this.conn.quit)) break;
+    }
+    if (!ok && !this.switching && !this.tornDown) this.end();
   }
 
-  sendJson(o) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(o)); }
-  sendBinary(b) { if (this.ws?.readyState === 1) this.ws.send(b); }
+  // ---- one connection to the PS5
+  // Resolves true once the first video frame is on screen (or the stream is
+  // "connected" with video disabled), false if this connection failed.
+  connect({ attempts = 1 } = {}) {
+    return new Promise((resolve) => {
+      const gen = ++this.gen;
+      const c = this.conn = { gen, ws: null, decoder: null, audioDecoder: null, audioTs: 0, needKey: true,
+        configuring: false, connected: false, firstFrame: false, quit: null, resolve, attemptsLeft: attempts - 1 };
+      const p = this.profile;
+      const q = new URLSearchParams({ console: this.consoleId, res: p.res, fps: p.fps, bitrate: p.bitrate, codec: this.codec,
+        loss: (s.packetLossMax / 100).toFixed(2), idr: s.idrOnFec ? '1' : '0' });
+      c.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${q}`);
+      c.ws.binaryType = 'arraybuffer';
+      c.ws.onmessage = (e) => { if (c.gen === this.gen) typeof e.data === 'string' ? this.onEvent(c, JSON.parse(e.data)) : this.onMedia(c, new Uint8Array(e.data)); };
+      c.ws.onclose = () => this.onConnClosed(c);
+    });
+  }
+
+  // Shut a connection down completely: ask the streamer to end the PS5
+  // session, then wait until the server reports the streamer has exited
+  // (it closes the WebSocket). Only after that can the PS5 take a new session.
+  closeConn(c, cmd = 'stop') {
+    if (!c || c.closed) return Promise.resolve();
+    return new Promise((resolve) => {
+      c.onClosed = resolve;
+      c.closing = true;
+      try { if (c.ws.readyState === 1) c.ws.send(JSON.stringify({ cmd })); } catch {}
+      // server closes the socket when chiaki-webd exits; don't wait forever
+      c.closeTimer = setTimeout(() => { try { c.ws.close(); } catch {} }, 6000);
+    });
+  }
+
+  disposeMedia(c) {
+    try { c.decoder?.close(); } catch {}
+    try { c.audioDecoder?.close(); } catch {}
+    c.decoder = c.audioDecoder = null;
+  }
+
+  onConnClosed(c) {
+    c.closed = true;
+    clearTimeout(c.closeTimer);
+    this.disposeMedia(c);
+    if (c.onClosed) { c.onClosed(); return; }   // closed on purpose (switch / stop)
+    if (c.gen !== this.gen) return;
+    if (!c.firstFrame) {                        // failed before showing anything
+      c.resolve(false);
+      return;
+    }
+    // dropped mid-stream by the PS5 or the network
+    this.end();
+  }
+
+  // ---- switch profile: close the old stream fully, open the new one, keep the last frame up
+  async switchProfile(profile, reason) {
+    if (this.switching || this.tornDown) return;
+    this.switching = true;
+    const old = this.conn;
+    this.profile = profile;
+    this.codec = await resolveCodec(profile.codec);
+    buildProfileMenu(profile);
+    if (old && !old.firstFrame) setStatus(`${reason || 'Switching'} to ${profileLabel(profile)}…`);
+    setStatus(`${reason || 'Switching'} to ${profileLabel(profile)}…`, true);
+    input.hid?.resetEffects();
+    await this.closeConn(old);
+    if (this.tornDown) return;
+    audioOut.reset();
+    // The PS5 needs a moment after the old session ends; retry while it's still busy
+    const delays = [800, 1500, 2500, 4000, 6000];
+    let ok = false;
+    for (let i = 0; i < delays.length && !this.tornDown; i++) {
+      await new Promise((r) => setTimeout(r, delays[i]));
+      if (this.tornDown) return;
+      ok = await this.connect();
+      if (ok) break;
+      const why = this.conn.quit?.reason || 'no answer';
+      setStatus(`PS5 not ready (${why}), retrying…`, true);
+      await this.closeConn(this.conn);
+    }
+    this.switching = false;
+    if (!ok) { this.quitReason = 'Could not reopen the stream with the new profile'; this.quitError = true; this.end(); return; }
+    setStatus(null);
+    this.stats.congestion = [];
+  }
+
+  // ---- messages
+  sendJson(o) { const ws = this.conn?.ws; if (ws?.readyState === 1 && !this.conn.closing) ws.send(JSON.stringify(o)); }
+  sendBinary(b) { const ws = this.conn?.ws; if (ws?.readyState === 1 && !this.conn.closing) ws.send(b); }
   sendMotion(g, a) {
     const b = new ArrayBuffer(25);
     const v = new DataView(b);
@@ -614,18 +758,18 @@ class StreamSession {
     this.sendBinary(b);
   }
 
-  onEvent(ev) {
+  onEvent(c, ev) {
     switch (ev.type) {
       case 'console': this.nickname = ev.nickname; break;
       case 'starting':
-        $('stream-status').textContent = `Starting ${ev.width}×${ev.height} @ ${ev.fps} fps, ${(ev.bitrate / 1000).toFixed(1)} Mbps…`;
+        if (!this.switching) setStatus(`Starting ${ev.width}×${ev.height} @ ${ev.fps} fps, ${(ev.bitrate / 1000).toFixed(1)} Mbps…`);
         break;
       case 'connected':
-        $('stream-status').hidden = s.audioVideo !== 'no-video' && s.audioVideo !== 'neither';
-        if (!$('stream-status').hidden) $('stream-status').textContent = `${s.audioVideo === 'neither' ? 'Audio and video' : 'Video'} disabled (Settings → General)`;
+        c.connected = true;
         input.lastSent = ''; sendPad();
+        if (!videoEnabled()) { this.firstFrameShown(c); setStatus(`${s.audioVideo === 'neither' ? 'Audio and video' : 'Video'} disabled (Settings → General)`); }
         break;
-      case 'audio_header': if (s.audioVideo !== 'no-audio' && s.audioVideo !== 'neither') this.configureAudio(ev); break;
+      case 'audio_header': if (audioEnabled()) this.configureAudio(c, ev); break;
       case 'login_pin': {
         const pin = prompt(ev.incorrect ? 'Wrong PIN. Enter the PS5 Remote Play login PIN:' : 'Enter the PS5 Remote Play login PIN:');
         if (pin) this.sendJson({ cmd: 'pin', pin });
@@ -643,10 +787,17 @@ class StreamSession {
       case 'congestion': this.onCongestion(); break;
       case 'pong': this.stats.rtt = performance.now() - ev.t; break;
       case 'quit':
-        this.quitReason = ev.reason + (ev.detail ? `: ${ev.detail}` : '');
-        this.quitError = ev.error;
+        c.quit = ev;
+        if (!this.switching) { this.quitReason = ev.reason + (ev.detail ? `: ${ev.detail}` : ''); this.quitError = ev.error; }
         break;
     }
+  }
+
+  firstFrameShown(c) {
+    if (c.firstFrame) return;
+    c.firstFrame = true;
+    if (!this.switching) setStatus(null);
+    c.resolve(true);
   }
 
   gamepadRumble(left, right) {
@@ -657,6 +808,7 @@ class StreamSession {
   }
 
   onCongestion() {
+    if (this.switching) return;
     const now = Date.now();
     this.stats.congestion = this.stats.congestion.filter((t) => now - t < 15000);
     this.stats.congestion.push(now);
@@ -664,7 +816,7 @@ class StreamSession {
     const next = QUALITY_LADDER.find((q) => q.bitrate < this.profile.bitrate);
     if (next) {
       sessionOverride = { res: next.res, fps: next.fps, bitrate: next.bitrate };
-      this.reconnect(`Network too slow, dropping to ${next.label}`);
+      this.switchProfile({ ...this.profile, ...sessionOverride }, 'Network too slow, dropping');
     }
   }
 
@@ -681,96 +833,111 @@ class StreamSession {
     }
   }
 
-  async configureVideo(keyData) {
-    const config = {
-      codec: this.codec === 'h264' ? h264CodecString(keyData) : this.codec === 'h265hdr' ? 'hev1.2.4.L153.B0' : 'hev1.1.6.L153.B0',
-      optimizeForLatency: true,
-      hardwareAcceleration: HW[s.hwDecoder] || 'no-preference',
-    };
-    const sup = await VideoDecoder.isConfigSupported(config).catch(() => ({ supported: false }));
-    if (!sup.supported) {
-      this.fail(`This browser can’t decode ${config.codec}${s.hwDecoder !== 'auto' ? ` with Hardware Decoder set to ${s.hwDecoder}` : ''}. Choose H264 in Settings → Stream.`);
+  // ---- video
+  async configureVideo(c, keyData) {
+    const codec = this.codec === 'h264' ? h264CodecString(keyData) : this.codec === 'h265hdr' ? 'hev1.2.4.L153.B0' : 'hev1.1.6.L153.B0';
+    // Try the configured acceleration first; on Auto also try the other modes,
+    // because browsers sometimes only accept one of them for a given codec.
+    const accels = s.hwDecoder === 'auto' ? ['no-preference', 'prefer-hardware', 'prefer-software'] : [HW[s.hwDecoder]];
+    let config = null;
+    for (const hardwareAcceleration of accels) {
+      const cand = { codec, optimizeForLatency: true, hardwareAcceleration };
+      const sup = await VideoDecoder.isConfigSupported(cand).catch(() => ({ supported: false }));
+      if (sup.supported) { config = cand; break; }
+    }
+    if (c.closed) return false;
+    if (!config) {
+      if (this.codec !== 'h264') {
+        // This browser can't decode H.265 (e.g. a profile imported from desktop chiaki-ng): fall back, don't end
+        this.switchProfile({ ...this.profile, codec: 'h264' }, 'H.265 isn’t supported in this browser, switching');
+        return false;
+      }
+      this.quitReason = `This browser can’t decode ${codec}${s.hwDecoder !== 'auto' ? ` with Hardware Decoder set to ${s.hwDecoder}` : ''}. Choose H264 in Settings → Stream.`;
+      this.quitError = true;
+      this.end();
       return false;
     }
-    this.decoder = new VideoDecoder({
-      output: (frame) => this.drawFrame(frame),
-      error: (e) => { console.warn('decoder error', e); this.decoder = null; this.needKey = true; this.sendJson({ cmd: 'idr' }); },
+    c.decodeErrors = 0;
+    c.decoder = new VideoDecoder({
+      output: (frame) => this.drawFrame(c, frame),
+      error: (e) => {
+        console.warn('decoder error', e);
+        c.decoder = null; c.needKey = true;
+        // repeated failures before any picture on Auto/H.265: fall back to H.264
+        if (++c.decodeErrors >= 3 && !c.firstFrame && this.codec !== 'h264') {
+          this.switchProfile({ ...this.profile, codec: 'h264' }, 'H.265 decoding failed, switching');
+          return;
+        }
+        this.sendJson({ cmd: 'idr' });
+      },
     });
-    this.decoder.configure(config);
+    c.decoder.configure(config);
     return true;
   }
 
-  drawFrame(frame) {
+  drawFrame(c, frame) {
+    // frames from a connection that's being replaced must not overwrite the held image
+    if (c.gen !== this.gen || c.closing) { frame.close(); return; }
     if (this.canvas.width !== frame.displayWidth || this.canvas.height !== frame.displayHeight) {
       this.canvas.width = frame.displayWidth; this.canvas.height = frame.displayHeight;
     }
     this.ctx.drawImage(frame, 0, 0);
     frame.close();
     this.stats.frames++;
+    this.firstFrameShown(c);
   }
 
-  async onMedia(buf) {
+  async onMedia(c, buf) {
+    if (c.closing) return;
     this.stats.bytes += buf.length;
     if (buf[0] === 1) {
       const isKey = (buf[1] & 1) === 1;
       this.trackLoss((buf[2] | (buf[3] << 8) | (buf[4] << 16) | (buf[5] << 24)) >>> 0);
-      if (s.audioVideo === 'no-video' || s.audioVideo === 'neither') return;
+      if (!videoEnabled()) return;
       const data = buf.subarray(6);
-      if (this.needKey) {
+      if (c.needKey) {
         if (!isKey) return;
-        if (!this.decoder) {
-          if (this.configuring) return;
-          this.configuring = true;
-          const ok = await this.configureVideo(data);
-          this.configuring = false;
+        if (!c.decoder) {
+          if (c.configuring) return;
+          c.configuring = true;
+          const ok = await this.configureVideo(c, data);
+          c.configuring = false;
           if (!ok) return;
         }
-        this.needKey = false;
+        c.needKey = false;
       }
-      if (this.decoder.decodeQueueSize > 4 && !isKey) { this.stats.dropped++; this.needKey = true; this.sendJson({ cmd: 'idr' }); return; }
+      if (c.decoder.decodeQueueSize > 4 && !isKey) { this.stats.dropped++; c.needKey = true; this.sendJson({ cmd: 'idr' }); return; }
       try {
-        this.decoder.decode(new EncodedVideoChunk({ type: isKey ? 'key' : 'delta', timestamp: performance.now() * 1000, data }));
-      } catch (e) { console.warn(e); this.needKey = true; this.sendJson({ cmd: 'idr' }); }
-    } else if (buf[0] === 2 && this.audioDecoder?.state === 'configured') {
-      this.audioDecoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: this.audioTs, data: buf.subarray(1) }));
-      this.audioTs += this.audioFrameUs;
+        c.decoder.decode(new EncodedVideoChunk({ type: isKey ? 'key' : 'delta', timestamp: performance.now() * 1000, data }));
+      } catch (e) { console.warn(e); c.needKey = true; this.sendJson({ cmd: 'idr' }); }
+    } else if (buf[0] === 2 && c.audioDecoder?.state === 'configured') {
+      c.audioDecoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: c.audioTs, data: buf.subarray(1) }));
+      c.audioTs += c.audioFrameUs;
     }
   }
 
-  async setupAudio() {
-    this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
-    let sink = s.outputDevice;
-    if (!sink && s.outputDeviceName && this.actx.setSinkId) {
-      const ds = await navigator.mediaDevices?.enumerateDevices?.().catch(() => []) || [];
-      sink = (ds.find((d) => d.kind === 'audiooutput' && d.label && (d.label === s.outputDeviceName || d.label.includes(s.outputDeviceName))) || {}).deviceId || '';
-    }
-    if (sink && this.actx.setSinkId) await this.actx.setSinkId(sink).catch(() => toast('Saved audio output not found, using default'));
-    await this.actx.audioWorklet.addModule('audio-worklet.js');
-    this.player = new AudioWorkletNode(this.actx, 'pcm-player', { outputChannelCount: [2] });
-    this.player.port.postMessage({ config: { targetMs: s.audioBuffer, maxMs: Math.max(s.audioBuffer * 3, 80) } });
-    this.gain = new GainNode(this.actx, { gain: s.volume / 100 });
-    this.player.connect(this.gain).connect(this.actx.destination);
-    await this.actx.resume();
-  }
-
-  configureAudio({ channels, rate, frame_size }) {
-    if (!('AudioDecoder' in window) || !this.player) { toast('No audio: this browser lacks WebCodecs audio'); return; }
-    this.audioFrameUs = (frame_size / rate) * 1e6;
-    this.audioDecoder?.close?.();
-    this.audioDecoder = new AudioDecoder({
-      output: (ad) => {
-        const planes = [];
-        for (let c = 0; c < ad.numberOfChannels; c++) {
-          const p = new Float32Array(ad.numberOfFrames);
-          ad.copyTo(p, { planeIndex: c, format: 'f32-planar' });
-          planes.push(p);
-        }
-        ad.close();
-        this.player.port.postMessage({ planes }, planes.map((p) => p.buffer));
-      },
-      error: (e) => console.warn('audio decoder', e),
-    });
-    this.audioDecoder.configure({ codec: 'opus', sampleRate: rate, numberOfChannels: channels });
+  // ---- audio
+  configureAudio(c, { channels, rate, frame_size }) {
+    if (!('AudioDecoder' in window)) { toast('No audio: this browser lacks WebCodecs audio'); return; }
+    audioOut.ensure().then(() => {
+      if (c.closed) return;
+      c.audioFrameUs = (frame_size / rate) * 1e6;
+      c.audioDecoder = new AudioDecoder({
+        output: (ad) => {
+          if (c.closing) { ad.close(); return; }
+          const planes = [];
+          for (let i = 0; i < ad.numberOfChannels; i++) {
+            const pl = new Float32Array(ad.numberOfFrames);
+            ad.copyTo(pl, { planeIndex: i, format: 'f32-planar' });
+            planes.push(pl);
+          }
+          ad.close();
+          audioOut.player.port.postMessage({ planes }, planes.map((pl) => pl.buffer));
+        },
+        error: (e) => console.warn('audio decoder', e),
+      });
+      c.audioDecoder.configure({ codec: 'opus', sampleRate: rate, numberOfChannels: channels });
+    }).catch((e) => console.warn('audio', e));
   }
 
   updateStats() {
@@ -781,13 +948,7 @@ class StreamSession {
     st.frames = 0; st.bytes = 0;
   }
 
-  reconnect(msg) {
-    toast(msg);
-    this.closedByUser = true;
-    this.teardown(true);
-    setTimeout(() => startStream(this.consoleId), 1500);
-  }
-
+  // ---- user disconnect
   async stop() {
     let action = s.actionOnDisconnect;
     if (action === 'ask') {
@@ -795,38 +956,75 @@ class StreamSession {
       if (action === 'cancel' || !action) return;
     }
     this.closedByUser = true;
-    this.sendJson({ cmd: action === 'sleep' ? 'sleep' : 'stop' });
-    setTimeout(() => this.teardown(), action === 'sleep' ? 1500 : 500);
+    setStatus('Disconnecting…', true);
+    await this.closeConn(this.conn, action === 'sleep' ? 'sleep' : 'stop');
+    this.end();
   }
 
-  fail(msg) { this.quitReason = msg; this.quitError = true; this.closedByUser = false; this.teardown(); }
-  onClosed() { if (!this.tornDown) this.teardown(); }
-
-  teardown(silent) {
+  end() {
     if (this.tornDown) return;
     this.tornDown = true;
     clearInterval(this.pingTimer); clearInterval(this.statsTimer);
-    for (const x of [() => this.ws?.close(), () => this.decoder?.close(), () => this.audioDecoder?.close(), () => this.actx?.close(), () => this.wakeLock?.release()]) {
-      try { x(); } catch {}
-    }
+    const c = this.conn;
+    if (c && !c.closed) { c.onClosed = () => {}; try { c.ws.close(); } catch {} this.disposeMedia(c); }
+    try { this.wakeLock?.release(); } catch {}
+    audioOut.reset();
     input.hid?.resetEffects();
+    touch.releaseAll();
     if (session === this) session = null;
-    if (silent) return;
     sessionOverride = null;
+    setStatus(null);
     $('toolbar').classList.remove('pinned');
+    updateTouchControls();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     goHome();
     if (this.quitReason && (this.quitError || !this.closedByUser)) toast(`Disconnected: ${this.quitReason}`, 6000);
   }
 }
 
+// status: centred while connecting; a small chip over the held frame while switching
+function setStatus(text, chip = false) {
+  const el = $('stream-status');
+  el.hidden = !text;
+  el.textContent = text || '';
+  el.classList.toggle('chip-status', !!chip);
+}
+
 async function startStream(consoleId) {
   if (!('VideoDecoder' in window)) { toast('This browser has no WebCodecs. Use Chrome, Edge, or the Quest browser over HTTPS.', 8000); return; }
   if (session) return;
+  if (audioEnabled()) audioOut.ensure().catch(() => {}); // inside the click: allowed to start audio
   const profile = activeProfile();
   session = new StreamSession(consoleId, profile, await resolveCodec(profile.codec));
   await session.start();
 }
+
+// ------------------------------------------------------------------ touch controls (chiaki-ng Android)
+
+const touch = new TouchControls($('touch-controls'), () => sendPad(), () => pokeToolbar());
+let touchOverride = null; // in-stream toggle: 'full' | 'touchpad' | 'off' (this page only)
+
+function controllerConnected() {
+  return !!input.hid?.device || [...navigator.getGamepads()].some((g) => g && g.connected);
+}
+function wantedTouchMode() {
+  if (!session) return 'off';
+  if (touchOverride) return touchOverride;
+  if (s.touchControls === 'on') return 'full';
+  if (s.touchControls === 'touchpad') return 'touchpad';
+  if (s.touchControls === 'off') return 'off';
+  // auto: a touchscreen phone/tablet without a controller connected
+  return isTouchDevice() && !controllerConnected() ? 'full' : 'off';
+}
+function updateTouchControls() {
+  touch.setMode(wantedTouchMode());
+  $('touch-btn').classList.toggle('on', touch.mode === 'full');
+  $('touchpad-only-btn').classList.toggle('on', touch.mode === 'touchpad');
+}
+window.addEventListener('gamepadconnected', updateTouchControls);
+window.addEventListener('gamepaddisconnected', updateTouchControls);
+$('touch-btn').addEventListener('click', () => { touchOverride = touch.mode === 'full' ? 'off' : 'full'; updateTouchControls(); });
+$('touchpad-only-btn').addEventListener('click', () => { touchOverride = touch.mode === 'touchpad' ? 'off' : 'touchpad'; updateTouchControls(); });
 
 // ------------------------------------------------------------------ stream toolbar
 
@@ -835,14 +1033,15 @@ function buildProfileMenu(p) {
   const opts = [['local', `Local profile · ${s.local.res}p${s.local.fps}`], ['remote', `Remote profile · ${s.remote.res}p${s.remote.fps}`],
     ...QUALITY_LADDER.map((q, i) => [`q${i}`, q.label])];
   sel.replaceChildren(...opts.map(([v, t]) => h('option', { value: v }, t)));
-  const qi = sessionOverride ? QUALITY_LADDER.findIndex((q) => q.bitrate === sessionOverride.bitrate && q.res === sessionOverride.res) : -1;
-  sel.value = qi >= 0 ? `q${qi}` : p.which;
+  const qi = sessionOverride ? QUALITY_LADDER.findIndex((q) => q.bitrate === sessionOverride.bitrate && q.res === sessionOverride.res && q.fps === sessionOverride.fps) : -1;
+  sel.value = qi >= 0 ? `q${qi}` : (p.which || 'local');
 }
 $('profile-live').addEventListener('change', () => {
+  if (!session) return;
   const v = $('profile-live').value;
   if (v.startsWith('q')) { const q = QUALITY_LADDER[+v.slice(1)]; sessionOverride = { res: q.res, fps: q.fps, bitrate: q.bitrate }; }
   else sessionOverride = { ...s[v], which: v };
-  session?.reconnect('Switching quality…');
+  session.switchProfile(activeProfile(), 'Switching');
 });
 
 function toggleFullscreen(force) {
@@ -873,8 +1072,13 @@ function pokeToolbar() {
     $('stream-view').classList.remove('show-cursor');
   }, 3000);
 }
-$('stream-view').addEventListener('pointermove', pokeToolbar);
-$('stream-view').addEventListener('pointerdown', (e) => { if (!s.mouseTouchpad || e.target.closest('#toolbar')) pokeToolbar(); });
+$('stream-view').addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse') pokeToolbar(); });
+$('stream-view').addEventListener('pointerdown', (e) => {
+  if (e.target.closest('#toolbar')) return pokeToolbar();
+  // with touch controls up, a tap on the video area that isn't a control opens the menu (like Android's overlay)
+  if (e.target.closest('#touch-controls')) return;
+  if (!s.mouseTouchpad || touch.mode !== 'off') pokeToolbar();
+});
 
 // ------------------------------------------------------------------ start
 

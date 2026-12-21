@@ -14,7 +14,11 @@ class PcmPlayer extends AudioWorkletProcessor {
     this.target = Math.round(sampleRate * 0.04);
     this.max = Math.round(sampleRate * 0.12);
     this.port.onmessage = (e) => {
-      if (e.data.config) {
+      if (e.data.reset) {
+        // new connection: drop whatever was queued from the old one
+        this.read = this.write = this.filled = 0;
+        this.started = false;
+      } else if (e.data.config) {
         // Audio Buffer Size setting
         this.target = Math.round(sampleRate * (e.data.config.targetMs / 1000));
         this.max = Math.round(sampleRate * (e.data.config.maxMs / 1000));

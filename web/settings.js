@@ -66,6 +66,7 @@ export const DEFAULTS = {
   buttonsByPosition: false,
   rumble: 'normal',               // off | veryweak | weak | normal | strong | verystrong
   gyroInverted: false,
+  touchControls: 'auto',          // auto (touchscreen, no controller) | on | touchpad | off
 };
 
 const KEY = 'cw.settings';
@@ -238,6 +239,8 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
     Controllers: () => [
       h('p', { class: 'controller-label muted' }),
       hooks.hidButton(),
+      row('On-Screen Controls:', select(s, 'touchControls', [['auto', 'Auto (touchscreen without a controller)'], ['on', 'Always on'], ['touchpad', 'Touchpad Only'], ['off', 'Off']]),
+        'The touch controller from chiaki-ng Android. Can also be toggled from the stream menu.'),
       row('Keyboard as controller', check(s, 'keyboardAsController')),
       row('Enable Mouse Touchpad', check(s, 'mouseTouchpad'), 'Mouse or finger on the video acts as the touchpad; right-click or two-finger tap clicks it'),
       row('Buttons By Position:', check(s, 'buttonsByPosition'), 'Use buttons by position instead of by label (Nintendo-style pads)'),
