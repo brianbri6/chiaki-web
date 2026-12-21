@@ -1,0 +1,11 @@
+{
+  "name": "chiaki-web-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Relay between a browser and chiaki-webd (PS5 Remote Play) on the LAN",
+  "main": "server.js",
+  "license": "AGPL-3.0-only",
+  "engines": { "node": ">=18" },
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "ws": "^8.18.0" }
+}

@@ -1,0 +1,23 @@
+[Unit]
+Description=chiaki-web PS5 Remote Play relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=chiaki-web
+Group=chiaki-web
+WorkingDirectory=/opt/chiaki-web/server
+ExecStart=/usr/bin/node /opt/chiaki-web/server/server.js
+Restart=on-failure
+RestartSec=3
+# Streaming threads should win over background work (matters on a Pi 3B+)
+Nice=-5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/chiaki-web/server
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

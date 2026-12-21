@@ -1,0 +1,251 @@
+// Native DualSense / DualSense Edge support through WebHID (desktop Chrome/Edge).
+// Gives what the Gamepad API can't: touchpad, gyro/accel, rumble, adaptive
+// triggers, light bar and player LEDs. USB is the primary target; Bluetooth
+// input + output (report 0x31 with CRC) also works when paired to the computer.
+//
+// Report layouts follow the Linux hid-playstation driver.
+
+const SONY = 0x054c;
+const DS_PIDS = [0x0ce6 /* DualSense */, 0x0df2 /* DualSense Edge */];
+
+const GYRO_RES_PER_DEG_S = 1024;
+const ACC_RES_PER_G = 8192;
+const PLAYER_LEDS = [0x04, 0x0a, 0x15, 0x1b, 0x1f];
+
+// chiaki button bits
+export const BTN = {
+  CROSS: 1 << 0, MOON: 1 << 1, BOX: 1 << 2, PYRAMID: 1 << 3,
+  LEFT: 1 << 4, RIGHT: 1 << 5, UP: 1 << 6, DOWN: 1 << 7,
+  L1: 1 << 8, R1: 1 << 9, L3: 1 << 10, R3: 1 << 11,
+  OPTIONS: 1 << 12, SHARE: 1 << 13, TOUCHPAD: 1 << 14, PS: 1 << 15,
+};
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+export class DualSenseHID {
+  constructor({ onState, onMotion, onDisconnect }) {
+    this.onState = onState;
+    this.onMotion = onMotion;
+    this.onDisconnect = onDisconnect;
+    this.device = null;
+    this.bluetooth = false;
+    this.btSeq = 0;
+    this.calib = null;
+    // pending output state, sent coalesced
+    this.out = {
+      motorLeft: 0, motorRight: 0, rumbleDirty: false,
+      trigLeft: null, trigRight: null,
+      led: [0, 0, 64], ledDirty: true, player: 1, playerDirty: true,
+      setupSent: false,
+    };
+    this.sendTimer = null;
+  }
+
+  static supported() { return 'hid' in navigator; }
+
+  // Reconnect to a controller the user already granted, without a prompt.
+  static async findGranted() {
+    if (!DualSenseHID.supported()) return null;
+    const devs = await navigator.hid.getDevices();
+    return devs.find((d) => d.vendorId === SONY && DS_PIDS.includes(d.productId)) || null;
+  }
+
+  static async request() {
+    const [dev] = await navigator.hid.requestDevice({
+      filters: DS_PIDS.map((productId) => ({ vendorId: SONY, productId })),
+    });
+    return dev || null;
+  }
+
+  async open(device) {
+    this.device = device;
+    if (!device.opened) await device.open();
+    // Bluetooth exposes a 0x31 input report; USB uses 0x01 with 63 data bytes.
+    this.bluetooth = device.collections.some((c) => (c.inputReports || []).some((r) => r.reportId === 0x31));
+    await this.loadCalibration(); // on BT this also switches the pad to full reports
+    device.addEventListener('inputreport', (e) => this.handleInput(e));
+    navigator.hid.addEventListener('disconnect', (e) => {
+      if (e.device === this.device) { this.device = null; this.onDisconnect?.(); }
+    });
+    this.queueOutput();
+    return this;
+  }
+
+  get name() {
+    return `${this.device?.productId === 0x0df2 ? 'DualSense Edge' : 'DualSense'} (${this.bluetooth ? 'Bluetooth' : 'USB'})`;
+  }
+
+  async loadCalibration() {
+    const fallback = {
+      gyro: [0, 1, 2].map(() => ({ bias: 0, numer: 1, denom: 1 })),
+      acc: [0, 1, 2].map(() => ({ bias: 0, numer: 1, denom: 1 })),
+    };
+    try {
+      const v = await this.device.receiveFeatureReport(0x05);
+      // DataView includes the report ID at byte 0
+      const s16 = (o) => v.getInt16(o, true);
+      const gb = [s16(1), s16(3), s16(5)];
+      const plus = [s16(7), s16(11), s16(15)], minus = [s16(9), s16(13), s16(17)];
+      const speed = s16(19) + s16(21);
+      const gyro = [0, 1, 2].map((i) => ({
+        bias: gb[i],
+        numer: speed * GYRO_RES_PER_DEG_S,
+        denom: Math.abs(plus[i] - gb[i]) + Math.abs(minus[i] - gb[i]),
+      }));
+      const acc = [[23, 25], [27, 29], [31, 33]].map(([p, m]) => {
+        const range = s16(p) - s16(m);
+        return { bias: s16(p) - range / 2, numer: 2 * ACC_RES_PER_G, denom: range };
+      });
+      const sane = (c) => c.denom !== 0 && Number.isFinite(c.numer / c.denom);
+      this.calib = {
+        gyro: gyro.map((c, i) => (sane(c) ? c : fallback.gyro[i])),
+        acc: acc.map((c, i) => (sane(c) ? c : fallback.acc[i])),
+      };
+    } catch (e) {
+      console.warn('DualSense calibration read failed, using defaults', e);
+      this.calib = fallback;
+    }
+  }
+
+  handleInput(e) {
+    let d = e.data;
+    let o;
+    if (e.reportId === 0x01 && d.byteLength >= 63) o = 0;          // USB full report
+    else if (e.reportId === 0x31 && d.byteLength >= 64) o = 1;     // BT full report
+    else return;                                                    // BT simple report: ignore until switched
+
+    const u8 = (i) => d.getUint8(o + i);
+    const s16 = (i) => d.getInt16(o + i, true);
+    const stick = (v) => Math.max(-32768, Math.min(32767, Math.round(((v - 128) / 127) * 32767)));
+
+    const b0 = u8(7), b1 = u8(8), b2 = u8(9);
+    let buttons = 0;
+    const hat = b0 & 0x0f;
+    if (hat === 0 || hat === 1 || hat === 7) buttons |= BTN.UP;
+    if (hat === 1 || hat === 2 || hat === 3) buttons |= BTN.RIGHT;
+    if (hat === 3 || hat === 4 || hat === 5) buttons |= BTN.DOWN;
+    if (hat === 5 || hat === 6 || hat === 7) buttons |= BTN.LEFT;
+    if (b0 & 0x10) buttons |= BTN.BOX;
+    if (b0 & 0x20) buttons |= BTN.CROSS;
+    if (b0 & 0x40) buttons |= BTN.MOON;
+    if (b0 & 0x80) buttons |= BTN.PYRAMID;
+    if (b1 & 0x01) buttons |= BTN.L1;
+    if (b1 & 0x02) buttons |= BTN.R1;
+    if (b1 & 0x10) buttons |= BTN.SHARE;
+    if (b1 & 0x20) buttons |= BTN.OPTIONS;
+    if (b1 & 0x40) buttons |= BTN.L3;
+    if (b1 & 0x80) buttons |= BTN.R3;
+    if (b2 & 0x01) buttons |= BTN.PS;
+    if (b2 & 0x02) buttons |= BTN.TOUCHPAD;
+
+    const touches = [32, 36].map((t) => {
+      const c = u8(t);
+      const active = (c & 0x80) === 0;
+      const x = u8(t + 1) | ((u8(t + 2) & 0x0f) << 8);
+      const y = (u8(t + 2) >> 4) | (u8(t + 3) << 4);
+      return { active, x: Math.min(x, 1919), y: Math.min(y, 1079) };
+    });
+
+    this.onState?.({
+      buttons, l2: u8(4), r2: u8(5),
+      lx: stick(u8(0)), ly: stick(u8(1)), rx: stick(u8(2)), ry: stick(u8(3)),
+      touches,
+    });
+
+    if (this.onMotion && this.calib) {
+      const g = [15, 17, 19].map((off, i) => {
+        const c = this.calib.gyro[i];
+        return (((s16(off) - c.bias) * c.numer) / c.denom / GYRO_RES_PER_DEG_S) * (Math.PI / 180); // rad/s
+      });
+      const a = [21, 23, 25].map((off, i) => {
+        const c = this.calib.acc[i];
+        return ((s16(off) - c.bias) * c.numer) / c.denom / ACC_RES_PER_G; // g
+      });
+      this.onMotion(g, a);
+    }
+  }
+
+  // ---- output from the PS5 (events from chiaki) ----
+  setRumble(left, right) {
+    this.out.motorLeft = left; this.out.motorRight = right; this.out.rumbleDirty = true; this.queueOutput();
+  }
+  setTriggers(typeLeft, leftHex, typeRight, rightHex) {
+    const parse = (h) => Uint8Array.from(h.match(/../g).map((x) => parseInt(x, 16)));
+    this.out.trigLeft = [typeLeft, ...parse(leftHex)];
+    this.out.trigRight = [typeRight, ...parse(rightHex)];
+    this.queueOutput();
+  }
+  setLed(r, g, b) { this.out.led = [r, g, b]; this.out.ledDirty = true; this.queueOutput(); }
+  setPlayer(index) { this.out.player = index; this.out.playerDirty = true; this.queueOutput(); }
+  resetEffects() {
+    this.setRumble(0, 0);
+    this.out.trigLeft = [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    this.out.trigRight = [0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    this.queueOutput();
+  }
+
+  queueOutput() {
+    if (this.sendTimer) return;
+    // coalesce bursts (rumble arrives at up to ~100 Hz)
+    this.sendTimer = setTimeout(() => { this.sendTimer = null; this.flush(); }, 8);
+  }
+
+  buildCommon() {
+    const c = new Uint8Array(47);
+    const o = this.out;
+    if (o.rumbleDirty) {
+      c[0] |= 0x01 | 0x02; // compatible vibration + haptics select
+      c[2] = o.motorRight; c[3] = o.motorLeft;
+      o.rumbleDirty = false;
+    }
+    if (o.trigRight) { c[0] |= 0x04; c.set(o.trigRight, 10); o.trigRight = null; }
+    if (o.trigLeft) { c[0] |= 0x08; c.set(o.trigLeft, 21); o.trigLeft = null; }
+    if (!o.setupSent) { c[38] |= 0x02; c[41] = 0x02; o.setupSent = true; } // stop the blue boot animation
+    if (o.ledDirty) { c[1] |= 0x04; c[44] = o.led[0]; c[45] = o.led[1]; c[46] = o.led[2]; o.ledDirty = false; }
+    if (o.playerDirty) {
+      c[1] |= 0x10;
+      c[43] = PLAYER_LEDS[Math.max(0, Math.min(4, (o.player || 1) - 1))];
+      o.playerDirty = false;
+    }
+    return c;
+  }
+
+  async flush() {
+    if (!this.device) return;
+    const common = this.buildCommon();
+    try {
+      if (!this.bluetooth) {
+        await this.device.sendReport(0x02, common);
+      } else {
+        const data = new Uint8Array(77);
+        data[0] = (this.btSeq << 4) & 0xf0; this.btSeq = (this.btSeq + 1) & 0x0f;
+        data[1] = 0x10;
+        data.set(common, 2);
+        const crc = crc32(Uint8Array.from([0xa2, 0x31, ...data.subarray(0, 73)]));
+        new DataView(data.buffer).setUint32(73, crc, true);
+        await this.device.sendReport(0x31, data);
+      }
+    } catch (e) {
+      console.warn('DualSense output failed', e);
+    }
+  }
+
+  async close() {
+    try { this.resetEffects(); await this.flush(); } catch {}
+    try { await this.device?.close(); } catch {}
+    this.device = null;
+  }
+}

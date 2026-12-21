@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d12">
+  <title>chiaki-web</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Ctext y=%2213%22 font-size=%2214%22%3E%F0%9F%8E%AE%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="login-view" class="card-view" hidden>
+    <form id="login-form" class="card">
+      <h1>chiaki-web</h1>
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button type="submit" class="primary">Sign in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <main id="home-view" class="card-view" hidden>
+    <section class="card">
+      <header class="row">
+        <h1 id="ps5-name">PS5</h1>
+        <button id="logout-btn" class="link">Sign out</button>
+      </header>
+      <p id="ps5-state" class="muted">Checking…</p>
+
+      <div class="row gap">
+        <button id="connect-btn" class="primary grow" disabled>Start Remote Play</button>
+        <button id="wake-btn" hidden>Wake</button>
+      </div>
+
+      <h2>Quality</h2>
+      <select id="preset" aria-label="Quality preset"></select>
+      <div id="custom-row" class="row gap" hidden>
+        <label>Res <select id="custom-res"><option>360</option><option>540</option><option>720</option><option>1080</option></select></label>
+        <label>FPS <select id="custom-fps"><option>30</option><option>60</option></select></label>
+        <label>kbps <input id="custom-bitrate" type="number" min="500" max="50000" step="500"></label>
+      </div>
+      <label class="row gap"><input id="auto-down" type="checkbox"> Drop quality automatically if the network can’t keep up</label>
+      <label>Codec
+        <select id="codec">
+          <option value="auto">Auto (H.265 if supported, like the PS5 default)</option>
+          <option value="h264">H.264 (works everywhere)</option>
+          <option value="h265">H.265 (less bandwidth, needs HW decode)</option>
+          <option value="h265hdr">H.265 HDR</option>
+        </select>
+      </label>
+
+      <h2>Controller</h2>
+      <p class="controller-label muted"></p>
+      <button id="hid-btn" hidden>Connect DualSense (USB) for full support</button>
+    </section>
+  </main>
+
+  <main id="stream-view" hidden>
+    <canvas id="video"></canvas>
+    <p id="stream-status"></p>
+    <div id="toolbar">
+      <button id="disconnect-btn" title="Disconnect">✕</button>
+      <button id="ps-btn" title="PS button">PS</button>
+      <select id="preset-live" aria-label="Quality (reconnects)"></select>
+      <span class="controller-label"></span>
+      <button id="stats-btn" title="Stats">📊</button>
+      <button id="help-btn" title="Keyboard controls">?</button>
+      <button id="fullscreen-btn" title="Fullscreen">⛶</button>
+    </div>
+    <p id="stats" hidden></p>
+    <div id="help" hidden>
+      <b>Keyboard</b>: WASD left stick · arrows D-pad · J ✕ · K ○ · U □ · I △ · Q L1 · E R1 · 1 L2 · 3 R2 ·
+      Z L3 · X R3 · Enter Options · Backspace Create · T Touchpad · P PS
+    </div>
+  </main>
+
+  <div id="toast" role="status" hidden></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

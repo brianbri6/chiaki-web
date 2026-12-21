@@ -1,0 +1,27 @@
+# HTTPS front end for chiaki-web. Browsers only allow WebCodecs/WebHID on
+# secure origins, so this is required even on a LAN or over WireGuard.
+#
+# Default: Caddy's own local CA ("tls internal") for the server's LAN and
+# WireGuard IPs. Install Caddy's root certificate on each client once (README).
+#
+# Alternative without installing a CA anywhere: use a domain you own with a
+# DNS-01 certificate. See README "Real certificate" for the Caddyfile.
+
+{
+	# Don't try to install the local CA into this server's own trust store
+	skip_install_trust
+}
+
+__ADDRESSES__ {
+	tls internal
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "hid=(self), gamepad=(self), screen-wake-lock=(self), fullscreen=(self)"
+	}
+}

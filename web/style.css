@@ -1,0 +1,46 @@
+:root {
+  color-scheme: dark;
+  --bg: #0b0d12; --card: #151923; --line: #262c3a; --text: #e8ebf2; --muted: #8b93a7;
+  --accent: #3b82f6; --error: #f87171;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }
+[hidden] { display: none !important; }
+
+.card-view { min-height: 100%; display: grid; place-items: center; padding: 20px; }
+.card { width: min(440px, 100%); background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 22px; display: flex; flex-direction: column; gap: 12px; }
+h1 { font-size: 1.4rem; margin: 0; }
+h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 10px 0 0; }
+label { display: flex; flex-direction: column; gap: 6px; font-size: .9rem; }
+label.row { flex-direction: row; align-items: center; }
+.row { display: flex; align-items: center; justify-content: space-between; }
+.gap { gap: 10px; justify-content: flex-start; }
+.grow { flex: 1; }
+.muted { color: var(--muted); margin: 0; font-size: .9rem; }
+.error { color: var(--error); min-height: 1em; margin: 0; }
+
+input, select, button { font: inherit; color: inherit; background: #0f131b; border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+button.link { background: none; border: none; color: var(--muted); padding: 4px; }
+input[type=checkbox] { width: 18px; height: 18px; }
+
+#stream-view { position: fixed; inset: 0; background: #000; display: grid; place-items: center; }
+#video { width: 100%; height: 100%; object-fit: contain; display: block; }
+#stream-status { position: absolute; color: var(--muted); }
+#toolbar {
+  position: absolute; top: 0; left: 0; right: 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  padding: calc(10px + env(safe-area-inset-top)) 12px 10px; background: linear-gradient(#000c, #0000);
+  opacity: 0; transition: opacity .25s; pointer-events: none;
+}
+#toolbar.visible { opacity: 1; pointer-events: auto; }
+#toolbar button, #toolbar select { padding: 6px 10px; background: #000a; }
+#toolbar .controller-label { color: var(--muted); font-size: .8rem; margin-left: auto; }
+#stats { position: absolute; bottom: 8px; left: 10px; margin: 0; font: 12px ui-monospace, monospace; background: #0009; padding: 4px 8px; border-radius: 6px; }
+#help { position: absolute; bottom: 40px; left: 10px; right: 10px; background: #000c; padding: 10px; border-radius: 8px; font-size: .85rem; }
+#toast {
+  position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  background: #1f2533; border: 1px solid var(--line); padding: 10px 16px; border-radius: 10px; max-width: 90vw; z-index: 10;
+}
