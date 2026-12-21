@@ -241,6 +241,21 @@ The mic works like chiaki-ng desktop:
   All three are imported from chiaki-ng.
 - **Permission:** the browser asks for microphone permission the first time.
 
+## Moving between networks
+
+No reload is needed when you move between home Wi-Fi and a hotspot over WireGuard:
+
+- **How it notices:** the page re-checks which network it's on (Local or Remote) when the browser
+  reports a connection change, when the page comes back to the foreground, and every 5 seconds. The
+  home-screen badge updates.
+- **During a stream:** with *Use Profile: Auto*, chiaki-web switches to that network's profile, holding
+  the last frame as it does for any switch.
+- **When the connection drops:** if a network switch breaks or stalls the connection (no video or audio
+  for 4 seconds), the stream reconnects by itself for up to a minute. It shows *Connection lost,
+  reconnecting…* in the middle of the screen while the new network and VPN come up, and keeps the mic
+  state. If the PS5 itself ends the session (rest mode, another device taking over), the stream ends
+  normally.
+
 ## Switching quality during a stream
 
 Pick a profile or quality from the stream menu. chiaki-web then:

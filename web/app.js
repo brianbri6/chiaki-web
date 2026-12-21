@@ -151,6 +151,30 @@ document.addEventListener('click', (e) => {
   if (a.dataset.action === 'import') $('import-file').click();
 });
 
+// ------------------------------------------------------------------ network watch (Local <-> Remote without reloading)
+// The server classifies each request by its source address (LAN vs VPN).
+// Re-check when the browser says the connection changed, when the page comes
+// back to the foreground, and every 5 s as a backstop.
+async function refreshNetwork() {
+  const r = await api('/api/network', { quiet: true }).catch(() => null);
+  if (!r?.ok || r.network === state.network) return !!r?.ok;
+  const was = state.network;
+  state.network = r.network;
+  $('network-badge').textContent = state.network === 'remote' ? 'Remote (VPN)' : 'Local';
+  if (s.useProfile === 'auto' && session && !session.tornDown && !session.switching && !session.recovering && !sessionOverride) {
+    const next = activeProfile();
+    if (next.which !== session.profile.which) session.switchProfile(next, `Now on ${state.network === 'remote' ? 'Remote (VPN)' : 'Local'}, switching`);
+  } else if (was && !session) {
+    toast(`Now on ${state.network === 'remote' ? 'Remote (VPN)' : 'Local'}`);
+  }
+  return true;
+}
+const netCheckSoon = () => { setTimeout(refreshNetwork, 300); setTimeout(refreshNetwork, 2500); };
+window.addEventListener('online', netCheckSoon);
+navigator.connection?.addEventListener?.('change', () => { netCheckSoon(); session?.checkStall(1500); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) netCheckSoon(); });
+setInterval(() => { if (!document.hidden && $('login-view').hidden && $('setup-view').hidden) refreshNetwork(); }, 5000);
+
 // ------------------------------------------------------------------ pairing ("Register Console")
 
 async function openPair(prefill = {}) {
@@ -824,7 +848,7 @@ class StreamSession {
     if (s.autoFullscreen) toggleFullscreen(true);
     if (audioEnabled()) audioOut.ensure().catch((e) => console.warn('audio', e));
     this.pingTimer = setInterval(() => this.sendJson({ cmd: 'ping', t: performance.now() }), 2000);
-    this.statsTimer = setInterval(() => this.updateStats(), 1000);
+    this.statsTimer = setInterval(() => { this.updateStats(); this.checkStall(4000); }, 1000);
     try { this.wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
     // A PS5 that was just streaming (or just woke up) can refuse for a moment: retry those
     const retryable = (q) => !q || /in use|busy|session request|timeout|connection refused/i.test(`${q.reason} ${q.detail || ''}`);
@@ -889,8 +913,51 @@ class StreamSession {
       c.resolve(false);
       return;
     }
-    // dropped mid-stream by the PS5 or the network
-    this.end();
+    // Dropped mid-stream. If the PS5/streamer ended it (a quit event came first),
+    // that's final. Otherwise it's the network (Wi-Fi <-> cellular, VPN coming
+    // up, a stall): reconnect on its own, holding the last frame.
+    if (c.quit || this.closedByUser) { this.end(); return; }
+    this.recover();
+  }
+
+  // No video/audio for a while on a live connection: treat it as lost.
+  // (A network switch often leaves the old TCP connection hanging instead of closing it.)
+  checkStall(ms) {
+    const c = this.conn;
+    if (!c || !c.firstFrame || c.closing || c.closed || this.switching || this.recovering || this.tornDown) return;
+    if (performance.now() - (c.lastMedia || 0) > ms) { try { c.ws.close(); } catch {} }
+  }
+
+  async recover() {
+    if (this.recovering || this.tornDown) return;
+    this.recovering = true;
+    input.hid?.resetEffects();
+    stopGamepadRumble();
+    haptics.reset();
+    audioOut.reset();
+    const t0 = performance.now();
+    let ok = false;
+    for (let attempt = 0; !this.tornDown && performance.now() - t0 < 60000; attempt++) {
+      setStatus(attempt ? 'Connection lost, reconnecting…' : 'Connection lost, waiting for the network…');
+      await new Promise((r) => setTimeout(r, attempt ? Math.min(4000, 1000 + attempt * 750) : 800));
+      if (this.tornDown) return;
+      // which network are we on now? (also confirms the server is reachable)
+      if (!(await refreshNetwork())) continue;
+      if (s.useProfile === 'auto') sessionOverride = null; // new network: its own profile
+      const profile = activeProfile();
+      if (profile.which !== this.profile.which || profile.bitrate !== this.profile.bitrate) {
+        this.profile = profile; this.codec = await resolveCodec(profile.codec); buildProfileMenu(profile);
+      }
+      setStatus(`Reconnecting (${state.network === 'remote' ? 'Remote' : 'Local'} · ${profileLabel(this.profile)})…`);
+      ok = await this.connect();
+      if (ok || this.tornDown) break;
+      await this.closeConn(this.conn);
+    }
+    this.recovering = false;
+    if (this.tornDown) return;
+    if (!ok) { this.quitReason = 'Connection lost and couldn’t reconnect within a minute'; this.quitError = true; this.end(); return; }
+    setStatus(null);
+    this.stats.congestion = [];
   }
 
   // ---- switch profile: close the old stream fully, open the new one, keep the last frame up
@@ -1097,6 +1164,7 @@ class StreamSession {
 
   async onMedia(c, buf) {
     if (c.closing) return;
+    c.lastMedia = performance.now();
     this.stats.bytes += buf.length;
     if (buf[0] === 1) {
       const isKey = (buf[1] & 1) === 1;

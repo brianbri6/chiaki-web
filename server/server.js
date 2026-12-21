@@ -265,6 +265,9 @@ async function handleApi(req, res, url, cfg) {
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': newSessionCookie() });
   }
 
+  // cheap: lets the page notice LAN <-> VPN changes without reloading
+  if (p === '/api/network' && m === 'GET') return sendJson(res, 200, { ok: true, network: networkOf(req) });
+
   // ---- consoles
   if (p === '/api/consoles' && m === 'GET') {
     const states = await Promise.all(cfg.consoles.map((c) => discoverOne(cfg, c.host)));
