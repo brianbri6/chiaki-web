@@ -166,12 +166,26 @@ resolution, fps and bitrate yourself.
 | Any controller, Android Chrome / Quest Browser | Gamepad API: buttons, sticks, analog triggers, basic rumble. Android has no WebHID, so no touchpad, motion or adaptive triggers there |
 | No controller | Keyboard (press **?** in the stream view for the key map) |
 
-**Vibration:** many PS5 games send DualSense vibration as a haptics audio stream rather than as plain
-rumble. chiaki-webd converts that stream into rumble the same way chiaki-ng's desktop app does for
-non-DualSense pads, and plays it on any controller's motors: an Xbox pad through the Gamepad API, or a
-DualSense over WebHID. Rumble Haptics (Controllers tab) scales it like chiaki-ng. Controllers → *Test
-rumble* checks whether your browser can vibrate the controller at all. Not supported anywhere: true
-DualSense voice-coil haptics, and the controller's mic and speaker.
+**DualSense haptics over USB:** these work like chiaki-ng's desktop app. The PS5's haptics audio is
+played on the controller's own 4-channel USB audio device (channels 3 and 4 drive the voice-coil
+actuators), resampled from 3 kHz to 48 kHz, with at most 60 ms queued.
+
+- **Turning it on:** go to Settings → Controllers → *Enable & test haptics*. You do this once. The
+  browser asks for microphone permission, which is only used to read audio device names so the
+  DualSense's output can be found.
+- **Strength:** set by *True Haptics Intensity*, which is imported from chiaki-ng's `haptic_override`.
+- **Channels:** the DualSense audio device must run with 4 channels:
+  - Windows: Sound settings → the DualSense → *Quadraphonic*
+  - macOS: Audio MIDI Setup → quadraphonic
+  - Linux: profile *Analog Surround 4.0*
+- **Browser:** this needs Chrome or Edge on a computer. It uses WebHID together with choosing an audio
+  output for the page.
+
+**Rumble emulation** is used everywhere else: for a DualSense over Bluetooth, an Xbox or other gamepad,
+or if haptics audio isn't enabled. In that case chiaki-webd converts the haptics stream into rumble the
+same way chiaki-ng does for non-DualSense pads, and *Rumble Haptics* scales it. Controllers → *Test
+rumble* checks whether your browser can vibrate the controller. Not supported: the controller's mic
+and speaker.
 
 ## Touch controls
 

@@ -5,7 +5,7 @@
 // Subcommands:
 //   chiaki-webd stream   --host IP --regist-key HEX --morning HEX [--res 720] [--fps 60]
 //                        [--bitrate KBPS] [--codec h264|h265|h265hdr] [--login-pin 1234]
-//                        [--packet-loss-max 0.05] [--no-idr-on-fec]
+//                        [--packet-loss-max 0.05] [--no-idr-on-fec] [--haptics-audio]
 //   chiaki-webd regist   --host IP --account-id BASE64 --pin 12345678 [--console-pin 1234] [--broadcast]
 //   chiaki-webd wake     --host IP --regist-key HEX
 //   chiaki-webd discover --host IP          (one console)
@@ -15,6 +15,7 @@
 //   out 1 VIDEO   [u8 flags: bit0 keyframe, bit1 recovered][u32 frames_lost][annex-b data]
 //   out 2 AUDIO   raw opus packet
 //   out 3 EVENT   JSON text
+//   out 4 HAPTICS raw DualSense haptics audio: stereo s16le @ 3000 Hz (only with --haptics-audio)
 //   in  1 PAD     see struct PadMsg
 //   in  2 MOTION  6 x float32: gyro xyz (rad/s), accel xyz (g)
 //   in  3 COMMAND JSON text: {"cmd":"idr"|"stop"|"home"|"sleep"|"pin","pin":"1234"}
@@ -42,7 +43,7 @@
 #include <signal.h>
 #include <time.h>
 
-enum { OUT_VIDEO = 1, OUT_AUDIO = 2, OUT_EVENT = 3 };
+enum { OUT_VIDEO = 1, OUT_AUDIO = 2, OUT_EVENT = 3, OUT_HAPTICS = 4 };
 enum { IN_PAD = 1, IN_MOTION = 2, IN_COMMAND = 3 };
 
 static ChiakiLog g_log;
@@ -273,6 +274,10 @@ static pthread_mutex_t g_haptic_mutex = PTHREAD_MUTEX_INITIALIZER;
 static uint16_t g_haptic_queue[HAPTIC_QUEUE];
 static int g_haptic_head = 0, g_haptic_count = 0;
 static volatile bool g_haptic_run = false;
+// --haptics-audio: the browser plays the haptics stream on a USB DualSense's
+// audio channels 3/4 (like chiaki-ng desktop), so forward it raw and don't
+// also convert it to rumble (chiaki-ng skips rumble haptics once haptics_output is open)
+static bool g_haptics_audio = false;
 
 static void haptics_frame_cb(uint8_t *buf, size_t buf_size, void *user)
 {
@@ -280,6 +285,11 @@ static void haptics_frame_cb(uint8_t *buf, size_t buf_size, void *user)
 	const size_t sample = 2 * sizeof(int16_t);
 	if(buf_size == 0 || buf_size % sample)
 		return;
+	if(g_haptics_audio)
+	{
+		write_frame(OUT_HAPTICS, NULL, 0, buf, buf_size);
+		return;
+	}
 	size_t n = buf_size / sample;
 	uint32_t suml = 0, sumr = 0;
 	for(size_t i = 0; i < n; i++)
@@ -606,6 +616,7 @@ static int cmd_stream(int argc, char **argv)
 	info.enable_dualsense = true;
 	info.packet_loss_max = loss_max;
 	info.enable_idr_on_fec_failure = !arg_flag(argc, argv, "--no-idr-on-fec");
+	g_haptics_audio = arg_flag(argc, argv, "--haptics-audio");
 	info.auto_regist = false;
 	info.holepunch_session = NULL;
 

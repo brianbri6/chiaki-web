@@ -74,7 +74,7 @@ const KEYMAP = [
 // Settings with no browser equivalent, reported back so nothing is silently dropped
 const NATIVE_ONLY = [
   [/^placebo|render_backend|vsync|vulkan|use_zero_copy|direct_frame_mapping|display_target|hw_decode_engine|^decoder$/, 'Renderer (libplacebo/Vulkan/zero-copy)'],
-  [/^steamdeck|haptic_override|add_steam_shortcut/, 'Steam Deck options'],
+  [/^steamdeck|add_steam_shortcut/, 'Steam Deck options'],
   [/audio_in_device|start_mic_unmuted|speech_processing|noise_suppress|echo_suppress/, 'Microphone and speech processing'],
   [/^dpad_touch/, 'Dpad Touchpad Emulation'],
   [/port_guessing/, 'Hole punching (remote over PSN)'],
@@ -191,6 +191,11 @@ function fromQtIni(text) {
   if (has('mouse_touch_enabled')) take('Enable Mouse Touchpad', () => { client.mouseTouchpad = bool(set.mouse_touch_enabled); });
   if (has('buttons_by_pos')) take('Buttons By Position', () => { client.buttonsByPosition = bool(set.buttons_by_pos); });
   if (has('gyro_inverted')) take('Invert Gyro', () => { client.gyroInverted = bool(set.gyro_inverted); });
+  if (has('haptic_override')) take('True Haptics Intensity', () => {
+    const v = num(set.haptic_override);
+    if (v === null) return false;
+    client.hapticIntensity = Math.max(0, Math.min(200, Math.round((v * 100) / 10) * 10));
+  });
   if (has('rumble_haptics_intensity')) take('Rumble Haptics', () => {
     const v = { Off: 'off', 'Very weak': 'veryweak', Weak: 'weak', Normal: 'normal', Strong: 'strong', 'Very Strong': 'verystrong' }[set.rumble_haptics_intensity];
     if (!v) return false; client.rumble = v;

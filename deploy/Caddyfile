@@ -27,6 +27,6 @@ __ADDRESSES__ {
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
 		Referrer-Policy no-referrer
-		Permissions-Policy "hid=(self), gamepad=(self), screen-wake-lock=(self), fullscreen=(self)"
+		Permissions-Policy "hid=(self), gamepad=(self), screen-wake-lock=(self), fullscreen=(self), microphone=(self), speaker-selection=(self)"
 	}
 }

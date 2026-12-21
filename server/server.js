@@ -463,7 +463,7 @@ async function handleHttp(req, res) {
 
 // ------------------------------------------------------------------ streaming
 
-const VIDEO = 1, AUDIO = 2, EVENT = 3;
+const VIDEO = 1, AUDIO = 2, EVENT = 3, HAPTICS = 4;
 const IN_PAD = 1, IN_MOTION = 2, IN_COMMAND = 3;
 const ALLOWED_CMDS = new Set(['idr', 'stop', 'home', 'sleep', 'pin']);
 let active = null; // { ws, proc, consoleId }
@@ -499,6 +499,7 @@ function startSession(ws, params) {
   if (bitrate) args.push('--bitrate', String(bitrate));
   if (con.console_pin) args.push('--login-pin', con.console_pin);
   if (params.idr === '0') args.push('--no-idr-on-fec');
+  if (params.haptics === '1') args.push('--haptics-audio');
 
   const env = { ...process.env, CHIAKI_WEBD_VERBOSE: cfg.verbose_logging ? '1' : '0' };
   const proc = spawn(cfg.webd_path, args, { stdio: ['pipe', 'pipe', 'pipe'], env });
@@ -544,9 +545,9 @@ function startSession(ws, params) {
         }
         waitingForKey = false;
         ws.send(Buffer.concat([Buffer.from([VIDEO]), payload]), { binary: true });
-      } else if (type === AUDIO) {
+      } else if (type === AUDIO || type === HAPTICS) {
         if (ws.bufferedAmount > maxBuffered * 2) continue;
-        ws.send(Buffer.concat([Buffer.from([AUDIO]), payload]), { binary: true });
+        ws.send(Buffer.concat([Buffer.from([type]), payload]), { binary: true });
       }
     }
   });

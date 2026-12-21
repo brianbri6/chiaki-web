@@ -1,6 +1,7 @@
 import { DualSenseHID, BTN } from './dualsense.js';
 import { loadSettings, importSettings, renderSettings, QUALITY_LADDER, ACTIONS, comboMask, h } from './settings.js';
 import { TouchControls, isTouchDevice } from './touch-controls.js';
+import { DualSenseHapticsAudio } from './dualsense-haptics.js';
 
 const $ = (id) => document.getElementById(id);
 const s = loadSettings();
@@ -292,6 +293,10 @@ async function openSettings(tab) {
       afterRender: updateControllerLabel,
       hidButton: () => h('button', { hidden: !DualSenseHID.supported(), onclick: connectHid }, 'Connect DualSense (USB / Bluetooth)'),
       testRumble,
+      enableAndTestHaptics,
+      hapticsStatus: () => (haptics.active ? `On: ${haptics.device.label}` : !input.hid?.device ? 'Connect the DualSense by USB first'
+        : input.hid.bluetooth ? 'Bluetooth: rumble emulation (haptics audio needs USB)' : 'Off (rumble emulation)'),
+      setHapticGain: () => haptics.setGain(s.hapticIntensity / 100),
       consolesTab,
       configTab,
     },
@@ -400,6 +405,41 @@ async function changePassword() {
   toast(r.ok ? 'Password changed. Other devices were signed out.' : r.error);
 }
 
+// ------------------------------------------------------------------ DualSense haptics over USB audio
+
+const haptics = new DualSenseHapticsAudio();
+const hapticsWanted = () => s.dualsenseHaptics === 'audio' && !!input.hid?.device && !input.hid.bluetooth && DualSenseHapticsAudio.supported();
+
+// Open the DualSense's audio output for haptics. ask=true may show the browser's
+// microphone prompt (needed once to see device names). Returns true when active.
+async function ensureHaptics(ask = false) {
+  if (!hapticsWanted()) { if (haptics.active) await haptics.close(); return false; }
+  try {
+    const dev = await DualSenseHapticsAudio.findDevice(ask);
+    if (!dev) {
+      if (ask) toast('DualSense audio device not found. Connect the controller by USB cable (Bluetooth has no haptics audio).', 7000);
+      return false;
+    }
+    if (!haptics.active || haptics.device?.deviceId !== dev.deviceId) await haptics.open(dev);
+    haptics.setGain(s.hapticIntensity / 100);
+    return true;
+  } catch (e) {
+    toast(`DualSense haptics unavailable: ${e.message}. Using rumble instead.`, 9000);
+    return false;
+  }
+}
+
+async function enableAndTestHaptics() {
+  if (!input.hid?.device) { toast('Connect the DualSense first (Connect DualSense, USB).'); return; }
+  if (input.hid.bluetooth) { toast('Haptics audio needs the USB cable; over Bluetooth rumble emulation is used.', 6000); return; }
+  if (s.dualsenseHaptics !== 'audio') { s.dualsenseHaptics = 'audio'; }
+  if (await ensureHaptics(true)) {
+    haptics.test();
+    toast(`Haptics audio on (${haptics.device.label}). You should feel a short buzz.`, 6000);
+    settingsUI?.show('Controllers');
+  }
+}
+
 // ------------------------------------------------------------------ input
 
 const input = {
@@ -426,7 +466,7 @@ async function attachHid(device) {
   const ds = new DualSenseHID({
     onState: (st) => { input.pad = st; sendPad(); },
     onMotion: (g, a) => session?.sendMotion(s.gyroInverted ? g.map((x) => -x) : g, a),
-    onDisconnect: () => { input.hid = null; updateControllerLabel(); updateTouchControls(); toast('DualSense disconnected'); },
+    onDisconnect: () => { input.hid = null; haptics.close(); updateControllerLabel(); updateTouchControls(); toast('DualSense disconnected'); },
   });
   await ds.open(device);
   input.hid = ds;
@@ -637,6 +677,7 @@ const audioOut = {
 };
 
 let rumblePad = null;
+let hapticsHintShown = false;
 function stopGamepadRumble() {
   const a = rumblePad?.vibrationActuator;
   rumblePad = null;
@@ -704,7 +745,7 @@ class StreamSession {
         configuring: false, connected: false, firstFrame: false, quit: null, resolve, attemptsLeft: attempts - 1 };
       const p = this.profile;
       const q = new URLSearchParams({ console: this.consoleId, res: p.res, fps: p.fps, bitrate: p.bitrate, codec: this.codec,
-        loss: (s.packetLossMax / 100).toFixed(2), idr: s.idrOnFec ? '1' : '0' });
+        loss: (s.packetLossMax / 100).toFixed(2), idr: s.idrOnFec ? '1' : '0', haptics: haptics.active ? '1' : '0' });
       c.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${q}`);
       c.ws.binaryType = 'arraybuffer';
       c.ws.onmessage = (e) => { if (c.gen === this.gen) typeof e.data === 'string' ? this.onEvent(c, JSON.parse(e.data)) : this.onMedia(c, new Uint8Array(e.data)); };
@@ -956,6 +997,8 @@ class StreamSession {
       try {
         c.decoder.decode(new EncodedVideoChunk({ type: isKey ? 'key' : 'delta', timestamp: performance.now() * 1000, data }));
       } catch (e) { console.warn(e); c.needKey = true; this.sendJson({ cmd: 'idr' }); }
+    } else if (buf[0] === 4) {
+      haptics.push(buf.subarray(1));
     } else if (buf[0] === 2 && c.audioDecoder?.state === 'configured') {
       c.audioDecoder.decode(new EncodedAudioChunk({ type: 'key', timestamp: c.audioTs, data: buf.subarray(1) }));
       c.audioTs += c.audioFrameUs;
@@ -1017,6 +1060,7 @@ class StreamSession {
     audioOut.reset();
     input.hid?.resetEffects();
     stopGamepadRumble();
+    haptics.reset();
     touch.releaseAll();
     if (session === this) session = null;
     sessionOverride = null;
@@ -1041,6 +1085,13 @@ async function startStream(consoleId) {
   if (!('VideoDecoder' in window)) { toast('This browser has no WebCodecs. Use Chrome, Edge, or the Quest browser over HTTPS.', 8000); return; }
   if (session) return;
   if (audioEnabled()) audioOut.ensure().catch(() => {}); // inside the click: allowed to start audio
+  if (hapticsWanted()) {
+    const ok = await ensureHaptics(false);
+    if (!ok && (await DualSenseHapticsAudio.permissionState()) !== 'granted' && !hapticsHintShown) {
+      hapticsHintShown = true;
+      toast('For real DualSense haptics, open Settings → Controllers → Enable haptics audio. Using rumble for now.', 8000);
+    }
+  }
   const profile = activeProfile();
   session = new StreamSession(consoleId, profile, await resolveCodec(profile.codec));
   await session.start();

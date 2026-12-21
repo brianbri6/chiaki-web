@@ -66,6 +66,8 @@ export const DEFAULTS = {
   buttonsByPosition: false,
   rumble: 'normal',               // off | veryweak | weak | normal | strong | verystrong
   gyroInverted: false,
+  dualsenseHaptics: 'audio',      // audio (USB haptics, like chiaki-ng) | rumble
+  hapticIntensity: 100,           // % (chiaki-ng "True Haptics Intensity" / haptic_override)
   touchControls: 'auto',          // auto (touchscreen, no controller) | on | touchpad | off
 };
 
@@ -244,6 +246,15 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
       row('Keyboard as controller', check(s, 'keyboardAsController')),
       row('Enable Mouse Touchpad', check(s, 'mouseTouchpad'), 'Mouse or finger on the video acts as the touchpad; right-click or two-finger tap clicks it'),
       row('Buttons By Position:', check(s, 'buttonsByPosition'), 'Use buttons by position instead of by label (Nintendo-style pads)'),
+      row('DualSense Haptics:', select(s, 'dualsenseHaptics', [['audio', 'True haptics over USB audio (like chiaki-ng)'], ['rumble', 'Rumble emulation']]),
+        'USB only. The PS5’s haptics audio is played on the DualSense’s actuators through its own audio device.'),
+      row('Haptics audio', h('button', { onclick: () => hooks.enableAndTestHaptics() }, 'Enable & test haptics'), hooks.hapticsStatus()),
+      row('True Haptics Intensity:', (() => {
+        const out = h('span', { class: 'range-val' }, `${s.hapticIntensity}%`);
+        const el = h('input', { type: 'range', min: 0, max: 200, step: 10, value: s.hapticIntensity,
+          oninput: () => { out.textContent = `${el.value}%`; }, onchange: () => { s.hapticIntensity = +el.value; saveSettings(s); hooks.setHapticGain(); } });
+        return h('span', { class: 'row gap' }, el, out);
+      })()),
       row('Test rumble', h('button', { onclick: () => hooks.testRumble() }, 'Vibrate 0.6 s'), 'Checks whether this browser can vibrate your controller'),
       row('Rumble Haptics:', select(s, 'rumble', [['off', 'Off'], ['veryweak', 'Very weak'], ['weak', 'Weak'], ['normal', 'Normal'], ['strong', 'Strong'], ['verystrong', 'Very Strong']])),
       row('Invert Gyro', check(s, 'gyroInverted'), 'Flip motion controls (DualSense over WebHID)'),
