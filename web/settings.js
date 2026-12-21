@@ -7,8 +7,11 @@ export const QUALITY_LADDER = [
   { label: '720p60 · 10 Mbps', res: 720, fps: 60, bitrate: 10000 },
   { label: '720p30 · 5 Mbps (cellular)', res: 720, fps: 30, bitrate: 5000 },
   { label: '540p30 · 3 Mbps (cellular)', res: 540, fps: 30, bitrate: 3000 },
-  { label: '360p30 · 1.5 Mbps (weak signal)', res: 360, fps: 30, bitrate: 1500 },
+  { label: '360p30 · 2 Mbps (weak signal)', res: 360, fps: 30, bitrate: 2000 },
 ];
+
+// chiaki-ng's lowest bitrate (its bitrate slider starts at 2 Mbps); lower makes the PS5 stream glitch
+export const MIN_BITRATE = 2000;
 
 // chiaki-ng's default bitrate for each resolution preset
 export const DEFAULT_BITRATE = { 360: 2000, 540: 6000, 720: 10000, 1080: 15000 };
@@ -83,15 +86,19 @@ function merge(base, over) {
   return out;
 }
 
+function clampProfiles(s) {
+  for (const k of ['local', 'remote']) if (s[k]) s[k].bitrate = Math.max(MIN_BITRATE, Math.min(50000, +s[k].bitrate || DEFAULT_BITRATE[s[k].res] || 10000));
+  return s;
+}
 export function loadSettings() {
-  try { return merge(DEFAULTS, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch { return { ...DEFAULTS }; }
+  try { return clampProfiles(merge(DEFAULTS, JSON.parse(localStorage.getItem(KEY) || '{}'))); } catch { return { ...DEFAULTS }; }
 }
 export function saveSettings(s) {
   try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {}
 }
 // Apply an imported (possibly partial) settings object on top of the current ones
 export function importSettings(s, obj) {
-  Object.assign(s, merge(s, obj));
+  Object.assign(s, clampProfiles(merge(s, obj)));
   saveSettings(s);
 }
 
@@ -145,8 +152,8 @@ function profileEditor(s, which) {
   res.value = p.res;
   const fps = h('select', { onchange: () => { p.fps = +fps.value; save(); } }, [30, 60].map((f) => h('option', { value: f }, `${f} fps`)));
   fps.value = p.fps;
-  const br = h('input', { type: 'number', min: 500, max: 50000, step: 500, value: p.bitrate,
-    onchange: () => { p.bitrate = Math.max(500, Math.min(50000, +br.value || DEFAULT_BITRATE[p.res])); br.value = p.bitrate; save(); } });
+  const br = h('input', { type: 'number', min: MIN_BITRATE, max: 50000, step: 500, value: p.bitrate,
+    onchange: () => { p.bitrate = Math.max(MIN_BITRATE, Math.min(50000, +br.value || DEFAULT_BITRATE[p.res])); br.value = p.bitrate; save(); } });
   const codec = h('select', { onchange: () => { p.codec = codec.value; save(); } },
     [['auto', 'Auto (H.265 if this browser can)'], ['h264', 'H264'], ['h265', 'H265'], ['h265hdr', 'H265 HDR']].map(([v, t]) => h('option', { value: v }, t)));
   codec.value = p.codec;

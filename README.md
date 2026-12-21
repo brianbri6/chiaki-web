@@ -142,9 +142,10 @@ The PS5 encodes at whatever profile a session requests, so on cellular you just 
 | Fast VPN | 720p60 | 10 Mbps | Good Wi-Fi or fibre |
 | Cellular | 720p30 | 5 Mbps | Strong 5G/LTE |
 | Cellular | 540p30 | 3 Mbps | Typical LTE |
-| Weak signal | 360p30 | 1.5 Mbps | Bad coverage |
+| Weak signal | 360p30 | 2 Mbps | Bad coverage |
 
-These rates count against **your home connection's upload**. A *Custom* preset lets you set the
+These rates count against **your home connection's upload**. The lowest bitrate is 2 Mbps, the same
+minimum as chiaki-ng; below that the PS5's stream glitches. A *Custom* preset lets you set the
 resolution, fps and bitrate yourself.
 
 - **Changing quality reconnects** in about 2 seconds, because the PS5 can't switch profiles mid-session.

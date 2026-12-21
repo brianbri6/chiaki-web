@@ -491,7 +491,8 @@ function startSession(ws, params) {
 
   const res = [360, 540, 720, 1080].includes(+params.res) ? +params.res : 720;
   const fps = +params.fps === 30 ? 30 : 60;
-  const bitrate = Math.max(0, Math.min(50000, parseInt(params.bitrate, 10) || 0));
+  // 0 = PS5 default for the resolution; otherwise chiaki-ng's range (2-50 Mbps)
+  const bitrate = (parseInt(params.bitrate, 10) || 0) > 0 ? Math.max(2000, Math.min(50000, parseInt(params.bitrate, 10))) : 0;
   const codec = ['h264', 'h265', 'h265hdr'].includes(params.codec) ? params.codec : 'h264';
   const loss = Math.max(0.01, Math.min(0.5, parseFloat(params.loss) || 0.05));
   const args = ['stream', '--host', con.host, '--regist-key', con.regist_key, '--morning', con.morning,

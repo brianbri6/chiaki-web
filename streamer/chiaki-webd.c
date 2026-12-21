@@ -602,7 +602,7 @@ static int cmd_stream(int argc, char **argv)
 	chiaki_connect_video_profile_preset(&info.video_profile, rp,
 		fps <= 30 ? CHIAKI_VIDEO_FPS_PRESET_30 : CHIAKI_VIDEO_FPS_PRESET_60);
 	if(bitrate > 0)
-		info.video_profile.bitrate = (unsigned int)bitrate;
+		info.video_profile.bitrate = (unsigned int)(bitrate < 2000 ? 2000 : bitrate); // chiaki-ng's minimum
 	if(strcmp(codec, "h265") == 0)
 		info.video_profile.codec = CHIAKI_CODEC_H265;
 	else if(strcmp(codec, "h265hdr") == 0)

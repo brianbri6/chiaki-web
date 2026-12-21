@@ -160,7 +160,7 @@ function fromQtIni(text) {
       const fps = parseInt(set[k[1]], 10) === 30 ? 30 : 60;
       const br = parseInt(set[k[2]], 10);
       const codec = CODEC[set[k[3]]] || 'h265';
-      client[which] = { res, fps, bitrate: br > 0 ? br : DEFAULT_BITRATE[res], codec };
+      client[which] = { res, fps, bitrate: br > 0 ? Math.max(2000, br) : DEFAULT_BITRATE[res], codec };
     });
   }
 
