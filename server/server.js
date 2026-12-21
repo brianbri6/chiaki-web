@@ -464,8 +464,8 @@ async function handleHttp(req, res) {
 // ------------------------------------------------------------------ streaming
 
 const VIDEO = 1, AUDIO = 2, EVENT = 3, HAPTICS = 4;
-const IN_PAD = 1, IN_MOTION = 2, IN_COMMAND = 3;
-const ALLOWED_CMDS = new Set(['idr', 'stop', 'home', 'sleep', 'pin']);
+const IN_PAD = 1, IN_MOTION = 2, IN_COMMAND = 3, IN_MIC = 4;
+const ALLOWED_CMDS = new Set(['idr', 'stop', 'home', 'sleep', 'pin', 'mic']);
 let active = null; // { ws, proc, consoleId }
 
 function frame(type, payload) {
@@ -565,6 +565,7 @@ function startSession(ws, params) {
       if (b.length < 1) return;
       if (b[0] === IN_PAD && b.length <= 64) toWebd(IN_PAD, b.subarray(1));
       else if (b[0] === IN_MOTION && b.length === 25) toWebd(IN_MOTION, b.subarray(1));
+      else if (b[0] === 3 && b.length > 1 && b.length <= 4097 && (b.length - 1) % 2 === 0) toWebd(IN_MIC, b.subarray(1)); // mic PCM
       return;
     }
     let msg; try { msg = JSON.parse(data.toString()); } catch { return; }
@@ -572,6 +573,7 @@ function startSession(ws, params) {
     if (!ALLOWED_CMDS.has(msg.cmd)) return;
     const out = { cmd: msg.cmd };
     if (msg.cmd === 'pin') out.pin = String(msg.pin || '').replace(/\D/g, '').slice(0, 8);
+    if (msg.cmd === 'mic') out.on = msg.on === true;
     toWebd(IN_COMMAND, Buffer.from(JSON.stringify(out)));
   });
   ws.on('close', () => {

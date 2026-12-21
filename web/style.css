@@ -104,7 +104,7 @@ code { font-family: ui-monospace, monospace; font-size: .85rem; }
 .touch-controls { position: absolute; inset: 0; touch-action: none; user-select: none; -webkit-user-select: none;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .touch-controls .tc { position: absolute; }
-.touch-controls .tc-art { position: absolute; inset: 0; pointer-events: none; }
+.touch-controls .tc-art { position: absolute; inset: 0; pointer-events: none; opacity: var(--tc-opacity, 1); }
 .touch-controls .tc-art svg { width: 100%; height: 100%; display: block; }
 .touch-controls .tc .pressed { display: none; }
 .touch-controls .tc.pressed .pressed { display: block; }
@@ -116,6 +116,7 @@ code { font-family: ui-monospace, monospace; font-size: .85rem; }
 .touch-controls .stick-base { position: absolute; inset: 0; }
 .touch-controls .stick-handle { position: absolute; }
 .touch-controls .stick-base svg, .touch-controls .stick-handle svg { width: 100%; height: 100%; display: block; }
+.touch-controls .tc-stick { opacity: var(--tc-opacity, 1); }
 #toolbar { z-index: 3; }
 #toolbar button.on { background: var(--accent); border-color: var(--accent); }
 #stream-status { z-index: 2; pointer-events: none; }
@@ -142,3 +143,5 @@ code { font-family: ui-monospace, monospace; font-size: .85rem; }
 #notice[hidden] { display: none; }
 #notice span { color: var(--muted); font-size: .9rem; }
 #ps-btn.held { background: var(--accent); border-color: var(--accent); }
+
+#mic-btn.on { background: var(--accent); border-color: var(--accent); }

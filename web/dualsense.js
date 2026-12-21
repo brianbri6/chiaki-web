@@ -36,8 +36,9 @@ function crc32(bytes) {
 }
 
 export class DualSenseHID {
-  constructor({ onState, onMotion, onDisconnect }) {
+  constructor({ onState, onMotion, onDisconnect, onMuteButton }) {
     this.onState = onState;
+    this.onMuteButton = onMuteButton;
     this.onMotion = onMotion;
     this.onDisconnect = onDisconnect;
     this.device = null;
@@ -49,6 +50,7 @@ export class DualSenseHID {
       motorLeft: 0, motorRight: 0, rumbleDirty: false,
       trigLeft: null, trigRight: null,
       led: [0, 0, 64], ledDirty: true, player: 1, playerDirty: true,
+      micLed: 0, micMute: false, micDirty: true,
       setupSent: false,
     };
     this.sendTimer = null;
@@ -185,6 +187,9 @@ export class DualSenseHID {
     if (b1 & 0x80) buttons |= BTN.R3;
     if (b2 & 0x01) buttons |= BTN.PS;
     if (b2 & 0x02) buttons |= BTN.TOUCHPAD;
+    const mute = !!(b2 & 0x04);
+    if (mute && !this.muteWasDown) this.onMuteButton?.();
+    this.muteWasDown = mute;
 
     const touches = [32, 36].map((t) => {
       const c = u8(t);
@@ -224,6 +229,11 @@ export class DualSenseHID {
     this.queueOutput();
   }
   setLed(r, g, b) { this.out.led = [r, g, b]; this.out.ledDirty = true; this.queueOutput(); }
+  // Mic mute LED, like chiaki-ng's Controller::SetDualsenseMic: solid while muted
+  // during a stream (mode 1), off otherwise; the hardware mic is muted too.
+  setMicMute(muted, led = muted) {
+    this.out.micMute = muted; this.out.micLed = led ? 1 : 0; this.out.micDirty = true; this.queueOutput();
+  }
   setPlayer(index) { this.out.player = index; this.out.playerDirty = true; this.queueOutput(); }
   resetEffects() {
     this.setRumble(0, 0);
@@ -259,6 +269,12 @@ export class DualSenseHID {
     if (o.trigLeft) { c[0] |= 0x08; c.set(o.trigLeft, 21); o.trigLeft = null; }
     if (!o.setupSent) { c[38] |= 0x02; c[41] = 0x02; o.setupSent = true; } // stop the blue boot animation
     if (o.ledDirty) { c[1] |= 0x04; c[44] = o.led[0]; c[45] = o.led[1]; c[46] = o.led[2]; o.ledDirty = false; }
+    if (o.micDirty) {
+      c[1] |= 0x01 | 0x02;          // mic mute LED control + power save control
+      c[8] = o.micLed;              // 0 off, 1 solid, 2 pulse
+      c[9] = o.micMute ? 0x10 : 0;  // power save control: mic mute
+      o.micDirty = false;
+    }
     if (o.playerDirty) {
       c[1] |= 0x10;
       c[43] = PLAYER_LEDS[Math.max(0, Math.min(4, (o.player || 1) - 1))];

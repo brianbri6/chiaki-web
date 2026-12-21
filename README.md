@@ -196,8 +196,7 @@ actuators), resampled from 3 kHz to 48 kHz, with at most 60 ms queued.
 **Rumble emulation** is used everywhere else: for a DualSense over Bluetooth, an Xbox or other gamepad,
 or if haptics audio isn't enabled. In that case chiaki-webd converts the haptics stream into rumble the
 same way chiaki-ng does for non-DualSense pads, and *Rumble Haptics* scales it. Controllers → *Test
-rumble* checks whether your browser can vibrate the controller. Not supported: the controller's mic
-and speaker.
+rumble* checks whether your browser can vibrate the controller. Not supported: the controller's speaker.
 
 ## Touch controls
 
@@ -218,9 +217,29 @@ When they appear:
 | Touchpad Only | Just a full-size touchpad, like Android's *Touchpad Only* |
 | Off | Never |
 
+Their look is adjustable under Controllers: *On-Screen Controls opacity* (default 100%) and *Touchpad Only
+opacity*. Touchpad Only defaults to 0%, so it's invisible but still works.
+
 During a stream, tap an empty area to open the menu. Its **PS** button acts like the controller's
 PS button: a tap is a short press (Control Center) and holding it is a long press (Home). Its **On-Screen Controls** and **Touchpad Only**
 buttons toggle them for that page.
+
+## Microphone
+
+The mic works like chiaki-ng desktop:
+
+- **Starts muted:** the DualSense's mute LED is lit while muted.
+- **Toggling:** press the **DualSense mute button**, or the **🎤** button in the stream menu.
+- **What's sent:** the browser sends 16 kHz voice audio to the server. chiaki-webd upsamples it and
+  encodes it with chiaki's own Opus encoder, using the same 48 kHz stereo, 10 ms frames as chiaki-ng.
+  Upload is about 256 kbps while the mic is on, and nothing while it's muted.
+- **Settings (Audio/Wifi):**
+  - *Input Device*: Auto uses the DualSense's own mic when it's connected.
+  - *Start Mic Unmuted*
+  - *Speech Processing*: the browser's noise suppression and echo cancellation.
+
+  All three are imported from chiaki-ng.
+- **Permission:** the browser asks for microphone permission the first time.
 
 ## Switching quality during a stream
 

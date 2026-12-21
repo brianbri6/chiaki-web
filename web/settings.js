@@ -72,6 +72,12 @@ export const DEFAULTS = {
   dualsenseHaptics: 'audio',      // audio (USB haptics, like chiaki-ng) | rumble
   hapticIntensity: 100,           // % (chiaki-ng "True Haptics Intensity" / haptic_override)
   touchControls: 'auto',
+  touchOpacity: 100,              // % for the full on-screen controller
+  touchpadOnlyOpacity: 0,         // % for Touchpad Only (0 = invisible, still touchable)
+  micDevice: '',                  // '' = Auto (the DualSense's mic when it's connected)
+  micDeviceName: '',              // from a chiaki-ng import; matched by label
+  startMicUnmuted: false,         // chiaki-ng "Start Mic Unmuted"
+  speechProcessing: false,        // chiaki-ng "Speech Processing" -> browser noise suppression + echo cancellation
   preferredController: 'auto',    // auto | dualsense | gp:<Gamepad id>          // auto (touchscreen, no controller) | on | touchpad | off
 };
 
@@ -216,6 +222,18 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
       const canPick = 'setSinkId' in AudioContext.prototype;
       return [
         row('Output Device:', canPick ? dev : h('span', { class: 'muted' }, 'Not supported in this browser')),
+        row('Input Device:', (() => {
+          const inp = h('select', { onchange: () => { s.micDevice = inp.value; s.micDeviceName = inp.selectedOptions[0]?.dataset.label || ''; saveSettings(s); } },
+            h('option', { value: '' }, 'Auto (DualSense mic if connected)'));
+          navigator.mediaDevices?.enumerateDevices?.().then((ds) => {
+            ds.filter((d) => d.kind === 'audioinput' && d.deviceId !== 'default' && d.deviceId !== 'communications')
+              .forEach((d, i) => inp.append(h('option', { value: d.deviceId, 'data-label': d.label }, d.label || `Microphone ${i + 1}`)));
+            inp.value = s.micDevice;
+          }).catch(() => {});
+          return inp;
+        })(), 'The microphone sent to the PS5 (party chat, games)'),
+        row('Start Mic Unmuted:', check(s, 'startMicUnmuted')),
+        row('Speech Processing:', check(s, 'speechProcessing'), 'Noise suppression + echo cancellation (the browser’s)'),
         row('Audio Buffer Size:', range(s, 'audioBuffer', 20, 200, 10, (v) => `${v} ms`)),
         row('Audio Volume:', range(s, 'volume', 0, 100, 5, (v) => `${v}%`)),
         row('Weak Wifi Notification:', range(s, 'weakWifi', 1, 20, 1, (v) => `>= ${v}% dropped packets`)),
@@ -253,6 +271,9 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
         'Which pad controls the PS5 when several are connected. Press a button on a pad if it isn’t listed.'),
       row('On-Screen Controls:', select(s, 'touchControls', [['auto', 'Auto (touchscreen without a controller)'], ['on', 'Always on'], ['touchpad', 'Touchpad Only'], ['off', 'Off']]),
         'The touch controller from chiaki-ng Android. Can also be toggled from the stream menu.'),
+      row('On-Screen Controls opacity:', range(s, 'touchOpacity', 0, 100, 5, (v) => `${v}%`), 'Applies immediately'),
+      row('Touchpad Only opacity:', range(s, 'touchpadOnlyOpacity', 0, 100, 5, (v) => (v ? `${v}%` : '0% (invisible)')),
+        'The touchpad still works when invisible'),
       row('Keyboard as controller', check(s, 'keyboardAsController')),
       row('Enable Mouse Touchpad', check(s, 'mouseTouchpad'), 'Mouse or finger on the video acts as the touchpad; right-click or two-finger tap clicks it'),
       row('Buttons By Position:', check(s, 'buttonsByPosition'), 'Use buttons by position instead of by label (Nintendo-style pads)'),

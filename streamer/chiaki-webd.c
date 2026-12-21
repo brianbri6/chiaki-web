@@ -18,7 +18,9 @@
 //   out 4 HAPTICS raw DualSense haptics audio: stereo s16le @ 3000 Hz (only with --haptics-audio)
 //   in  1 PAD     see struct PadMsg
 //   in  2 MOTION  6 x float32: gyro xyz (rad/s), accel xyz (g)
-//   in  3 COMMAND JSON text: {"cmd":"idr"|"stop"|"home"|"sleep"|"pin","pin":"1234"}
+//   in  3 COMMAND JSON text: {"cmd":"idr"|"stop"|"home"|"sleep"|"pin"|"mic","pin":"1234","on":true}
+//   in  4 MIC     mono s16le @ 16 kHz from the browser; upsampled to 48 kHz stereo and Opus-encoded
+//                 here with chiaki's encoder, exactly as chiaki-ng desktop sends the microphone
 //
 // SPDX-License-Identifier: AGPL-3.0-only (links chiaki-ng's lib, same license)
 
@@ -30,6 +32,7 @@
 #include <chiaki/base64.h>
 #include <chiaki/time.h>
 #include <chiaki/thread.h>
+#include <chiaki/opusencoder.h>
 
 #include <stdio.h>
 #include <stdarg.h>
@@ -44,7 +47,7 @@
 #include <time.h>
 
 enum { OUT_VIDEO = 1, OUT_AUDIO = 2, OUT_EVENT = 3, OUT_HAPTICS = 4 };
-enum { IN_PAD = 1, IN_MOTION = 2, IN_COMMAND = 3 };
+enum { IN_PAD = 1, IN_MOTION = 2, IN_COMMAND = 3, IN_MIC = 4 };
 
 static ChiakiLog g_log;
 static pthread_mutex_t g_out_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -416,6 +419,67 @@ static void event_cb(ChiakiEvent *event, void *user)
 	}
 }
 
+// ---------------------------------------------------------------- microphone
+// chiaki-ng: chiaki_audio_header_set(2 ch, 16 bit, 48000 Hz, 480 samples) ->
+// chiaki_opus_encoder_header(); every 10 ms frame -> chiaki_opus_encoder_frame().
+#define MIC_SAMPLES 480 // 10 ms at 48 kHz, chiaki-ng's MICROPHONE_SAMPLES
+
+static ChiakiOpusEncoder g_mic_enc;
+static bool g_mic_ready = false, g_mic_connected = false, g_mic_on = false;
+static int16_t g_mic_frame[MIC_SAMPLES * 2];
+static int g_mic_fill = 0;
+static int16_t g_mic_prev = 0;
+static pthread_mutex_t g_mic_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void mic_set(bool on)
+{
+	pthread_mutex_lock(&g_mic_mutex);
+	if(on && !g_mic_connected)
+	{
+		chiaki_session_connect_microphone(&g_session);
+		g_mic_connected = true;
+	}
+	if(g_mic_connected && on != g_mic_on)
+	{
+		// chiaki's flag means "currently muted": true -> sends unmute (see ctrl_message_toggle_microphone)
+		chiaki_session_toggle_microphone(&g_session, on);
+		g_mic_on = on;
+		g_mic_fill = 0;
+	}
+	pthread_mutex_unlock(&g_mic_mutex);
+	emit_event("{\"type\":\"mic\",\"on\":%s}", on ? "true" : "false");
+}
+
+static void handle_mic(const uint8_t *buf, size_t len)
+{
+	pthread_mutex_lock(&g_mic_mutex);
+	if(!g_mic_ready || !g_mic_on)
+	{
+		pthread_mutex_unlock(&g_mic_mutex);
+		return;
+	}
+	size_t n = len / 2;
+	for(size_t i = 0; i < n; i++)
+	{
+		int16_t x;
+		memcpy(&x, buf + 2 * i, 2);
+		// 16 kHz -> 48 kHz, linear interpolation, mono -> both channels
+		for(int k = 1; k <= 3; k++)
+		{
+			int16_t v = (int16_t)(g_mic_prev + ((int32_t)x - g_mic_prev) * k / 3);
+			g_mic_frame[2 * g_mic_fill] = v;
+			g_mic_frame[2 * g_mic_fill + 1] = v;
+			if(++g_mic_fill == MIC_SAMPLES)
+			{
+				chiaki_opus_encoder_frame(g_mic_frame, &g_mic_enc);
+				g_mic_fill = 0;
+			}
+		}
+		g_mic_prev = x;
+	}
+	pthread_mutex_unlock(&g_mic_mutex);
+}
+
 // ---------------------------------------------------------------- input
 
 #pragma pack(push, 1)
@@ -511,6 +575,8 @@ static void handle_command(const uint8_t *buf, size_t len)
 		chiaki_session_go_home(&g_session);
 	else if(strcmp(cmd, "sleep") == 0)
 		chiaki_session_goto_bed(&g_session);
+	else if(strcmp(cmd, "mic") == 0)
+		mic_set(strstr(json, "\"on\":true") != NULL);
 	else if(strcmp(cmd, "pin") == 0 && json_str(json, "pin", pin, sizeof(pin)))
 		chiaki_session_set_login_pin(&g_session, (const uint8_t *)pin, strlen(pin));
 }
@@ -552,6 +618,7 @@ static void *stdin_thread(void *arg)
 			case IN_PAD: handle_pad(buf, len); break;
 			case IN_MOTION: handle_motion(buf, len); break;
 			case IN_COMMAND: handle_command(buf, len); break;
+			case IN_MIC: handle_mic(buf, len); break;
 			default: break;
 		}
 	}
@@ -636,6 +703,12 @@ static int cmd_stream(int argc, char **argv)
 	audio_sink.header_cb = audio_header_cb;
 	audio_sink.frame_cb = audio_frame_cb;
 	chiaki_session_set_audio_sink(&g_session, &audio_sink);
+	chiaki_opus_encoder_init(&g_mic_enc, &g_log);
+	ChiakiAudioHeader mic_header;
+	chiaki_audio_header_set(&mic_header, 2, 16, MIC_SAMPLES * 100, MIC_SAMPLES);
+	chiaki_opus_encoder_header(&mic_header, &g_mic_enc, &g_session);
+	g_mic_ready = g_mic_enc.opus_encoder != NULL;
+
 	ChiakiAudioSink haptics_sink = { 0 };
 	haptics_sink.frame_cb = haptics_frame_cb;
 	chiaki_session_set_haptics_sink(&g_session, &haptics_sink);
@@ -664,6 +737,10 @@ static int cmd_stream(int argc, char **argv)
 	chiaki_session_join(&g_session);
 	g_haptic_run = false;
 	pthread_join(hr_thread, NULL);
+	pthread_mutex_lock(&g_mic_mutex);
+	g_mic_ready = false;
+	chiaki_opus_encoder_fini(&g_mic_enc);
+	pthread_mutex_unlock(&g_mic_mutex);
 	chiaki_session_fini(&g_session);
 	free(g_video.header);
 	return 0;

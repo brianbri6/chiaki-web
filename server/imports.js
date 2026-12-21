@@ -75,7 +75,7 @@ const KEYMAP = [
 const NATIVE_ONLY = [
   [/^placebo|render_backend|vsync|vulkan|use_zero_copy|direct_frame_mapping|display_target|hw_decode_engine|^decoder$/, 'Renderer (libplacebo/Vulkan/zero-copy)'],
   [/^steamdeck|add_steam_shortcut/, 'Steam Deck options'],
-  [/audio_in_device|start_mic_unmuted|speech_processing|noise_suppress|echo_suppress/, 'Microphone and speech processing'],
+  [/noise_suppress_level|echo_suppress_level/, 'Speech processing levels (the browser’s own processing is used)'],
   [/^dpad_touch/, 'Dpad Touchpad Emulation'],
   [/port_guessing/, 'Hole punching (remote over PSN)'],
   [/custom_resolution|zoom_factor|geometry/, 'Window size and zoom factor'],
@@ -176,6 +176,9 @@ function fromQtIni(text) {
     if (!set.audio_out_device) return false;
     client.outputDeviceName = String(set.audio_out_device); client.outputDevice = '';
   });
+  if (has('audio_in_device')) take('Input Device', () => { if (!set.audio_in_device) return false; client.micDeviceName = String(set.audio_in_device); client.micDevice = ''; });
+  if (has('start_mic_unmuted')) take('Start Mic Unmuted', () => { client.startMicUnmuted = bool(set.start_mic_unmuted); });
+  if (has('enable_speech_processing')) take('Speech Processing', () => { client.speechProcessing = bool(set.enable_speech_processing); });
   if (has('wifi_dropped_notif_percent')) take('Weak Wifi Notification', () => {
     client.weakWifi = Math.max(1, Math.min(20, parseInt(set.wifi_dropped_notif_percent, 10) || 3));
   });

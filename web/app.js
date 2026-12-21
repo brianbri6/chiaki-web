@@ -558,6 +558,7 @@ async function attachHid(device, { quiet = false } = {}) {
     const ds = new DualSenseHID({
       onState: (st) => { input.pad = st; noteHidActivity(st); sendPad(); },
       onMotion: (g, a) => { if (ctl.active?.kind === 'hid') session?.sendMotion(s.gyroInverted ? g.map((x) => -x) : g, a); },
+      onMuteButton: () => { if (session) toggleMic(); },
       onDisconnect: () => { if (input.hid === ds) input.hid = null; haptics.close(); updateControllerLabel(); updateTouchControls(); toast('DualSense disconnected'); },
     });
     await ds.open(device);
@@ -927,6 +928,12 @@ class StreamSession {
   // ---- messages
   sendJson(o) { const ws = this.conn?.ws; if (ws?.readyState === 1 && !this.conn.closing) ws.send(JSON.stringify(o)); }
   sendBinary(b) { const ws = this.conn?.ws; if (ws?.readyState === 1 && !this.conn.closing) ws.send(b); }
+  sendMic(pcm) {
+    const b = new Uint8Array(1 + pcm.byteLength);
+    b[0] = 3;
+    b.set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength), 1);
+    this.sendBinary(b);
+  }
   sendMotion(g, a) {
     const b = new ArrayBuffer(25);
     const v = new DataView(b);
@@ -944,6 +951,14 @@ class StreamSession {
       case 'connected':
         c.connected = true;
         input.lastSent = ''; sendPad();
+        // mic: a new connection starts muted on the PS5; turn it back on if it was on
+        // (profile switch), or on first connect with Start Mic Unmuted
+        if (mic.on) this.sendJson({ cmd: 'mic', on: true });
+        else if (s.startMicUnmuted && !this.micStarted) setMic(true, { quiet: true });
+        else input.hid?.setMicMute(true);
+        this.micStarted = true;
+        $('mic-btn').classList.toggle('on', mic.on);
+        $('mic-btn').textContent = mic.on ? '🎤 On' : '🎤 Muted';
         if (!videoEnabled()) { this.firstFrameShown(c); setStatus(`${s.audioVideo === 'neither' ? 'Audio and video' : 'Video'} disabled (Settings → General)`, { spinner: false }); }
         break;
       case 'audio_header': if (audioEnabled()) this.configureAudio(c, ev); break;
@@ -1167,6 +1182,8 @@ class StreamSession {
     input.hid?.resetEffects();
     stopGamepadRumble();
     haptics.reset();
+    mic.stop(); mic.on = false;
+    input.hid?.setMicMute(false, false); // LED off outside a stream
     touch.releaseAll();
     if (session === this) session = null;
     sessionOverride = null;
@@ -1218,6 +1235,69 @@ async function startStream(consoleId) {
   await session.start();
 }
 
+// ------------------------------------------------------------------ microphone (chiaki-ng: mute button / Start Mic Unmuted)
+
+const mic = {
+  on: false, stream: null, src: null, node: null, sink: null, moduleLoaded: false,
+  async pickDevice() {
+    if (s.micDevice) return s.micDevice;
+    const ds = (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter((d) => d.kind === 'audioinput');
+    if (s.micDeviceName) { const m = ds.find((d) => d.label && (d.label === s.micDeviceName || d.label.includes(s.micDeviceName))); if (m) return m.deviceId; }
+    // Auto: the DualSense's own mic when it's connected
+    if (input.hid?.device || connectedPads().some((g) => padKey(g) === 'dualsense')) {
+      const m = ds.find((d) => /DualSense|Wireless Controller/i.test(d.label) && d.deviceId !== 'default' && d.deviceId !== 'communications');
+      if (m) return m.deviceId;
+    }
+    return '';
+  },
+  async start() {
+    await audioOut.ensure();
+    const ctx = audioOut.actx;
+    const deviceId = await this.pickDevice();
+    const proc = !!s.speechProcessing;
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      deviceId: deviceId ? { exact: deviceId } : undefined, channelCount: 1,
+      echoCancellation: proc, noiseSuppression: proc, autoGainControl: proc,
+    } });
+    if (!this.moduleLoaded) { await ctx.audioWorklet.addModule('mic-worklet.js'); this.moduleLoaded = true; }
+    this.src = ctx.createMediaStreamSource(this.stream);
+    this.node = new AudioWorkletNode(ctx, 'mic-capture', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
+    this.sink = new GainNode(ctx, { gain: 0 }); // keeps the worklet running without playing the mic back
+    this.src.connect(this.node).connect(this.sink).connect(ctx.destination);
+    this.node.port.onmessage = (e) => session?.sendMic(e.data);
+    return this.stream.getAudioTracks()[0]?.label || 'microphone';
+  },
+  stop() {
+    try { this.src?.disconnect(); this.node?.disconnect(); this.sink?.disconnect(); } catch {}
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.stream = this.src = this.node = this.sink = null;
+  },
+};
+
+async function setMic(on, { quiet = false } = {}) {
+  if (!session) return;
+  if (on) {
+    try {
+      const label = await mic.start();
+      mic.on = true;
+      session.sendJson({ cmd: 'mic', on: true });
+      if (!quiet) toast(`Mic on: ${label}`);
+    } catch (e) {
+      mic.stop(); mic.on = false;
+      toast(`Microphone unavailable: ${e.message}`, 7000);
+    }
+  } else {
+    mic.stop(); mic.on = false;
+    session.sendJson({ cmd: 'mic', on: false });
+    if (!quiet) toast('Mic muted');
+  }
+  input.hid?.setMicMute(!mic.on);
+  $('mic-btn').classList.toggle('on', mic.on);
+  $('mic-btn').textContent = mic.on ? '🎤 On' : '🎤 Muted';
+}
+const toggleMic = () => setMic(!mic.on);
+$('mic-btn').addEventListener('click', () => toggleMic());
+
 // ------------------------------------------------------------------ touch controls (chiaki-ng Android)
 
 const touch = new TouchControls($('touch-controls'), () => sendPad(), () => pokeToolbar());
@@ -1235,11 +1315,17 @@ function wantedTouchMode() {
   // auto: a touchscreen phone/tablet without a controller connected
   return isTouchDevice() && !controllerConnected() ? 'full' : 'off';
 }
+function applyTouchOpacity() {
+  const pct = touch.mode === 'touchpad' ? s.touchpadOnlyOpacity : s.touchOpacity;
+  $('touch-controls').style.setProperty('--tc-opacity', String(Math.max(0, Math.min(100, pct)) / 100));
+}
 function updateTouchControls() {
   touch.setMode(wantedTouchMode());
+  applyTouchOpacity();
   $('touch-btn').classList.toggle('on', touch.mode === 'full');
   $('touchpad-only-btn').classList.toggle('on', touch.mode === 'touchpad');
 }
+window.addEventListener('storage', applyTouchOpacity);
 window.addEventListener('gamepadconnected', updateTouchControls);
 window.addEventListener('gamepaddisconnected', updateTouchControls);
 $('touch-btn').addEventListener('click', () => { touchOverride = touch.mode === 'full' ? 'off' : 'full'; updateTouchControls(); });
