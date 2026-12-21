@@ -93,4 +93,4 @@ function parseChiakiNgExport(text) {
   return { hosts, psn_account_id: acc };
 }
 
-module.exports = { parseChiakiNgExport, parseIni, unescapeQt };
+module.exports = { parseChiakiNgExport, parseIni, readArray, unescapeQt };

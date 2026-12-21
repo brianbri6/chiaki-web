@@ -29,10 +29,21 @@ was already taken. Everything else happens in the browser:
 1. **Create the password.** The first visit asks for it. Whoever reaches the page first sets it,
    so do this right after installing.
 2. **Add your PS5**, either way:
-   - **Import from chiaki-ng:** in chiaki-ng on Windows, use Settings → Config →
-     *Export settings to file*, then in chiaki-web use Settings → Config → *Import settings from file*.
-     The `.ini` already contains the pairing, so no PIN is needed. chiaki-ng doesn't store an IP for
-     consoles it found automatically, so chiaki-web finds those on the LAN by MAC address.
+   - **Import** (Settings → Config → *Import settings from file*). The pairing comes with the file, so no
+     PIN is needed. Missing IPs are found on the LAN by MAC, and missing MACs are asked from the console.
+     Accepted files:
+
+     | From | File | What comes across |
+     |---|---|---|
+     | chiaki-ng on Windows, Linux, macOS, Steam Deck | Settings → Config → *Export settings to file* (`.ini`) | Consoles, console PINs, Auto-Connect, Hidden Consoles, PSN Account-ID, and every setting with a browser equivalent (list below) |
+     | chiaki, chiaki4deck, chiaki-ng on Linux | `~/.config/Chiaki/Chiaki.conf` directly | Same as above; the old single stream profile maps to Local |
+     | chiaki / chiaki-ng Android | *Export Settings* (`.json`) | Consoles and their IPs (the app doesn't export stream settings) |
+     | chiaki-ng Nintendo Switch | `chiaki.conf` from the SD card | Consoles, PSN Account-ID, resolution/FPS |
+     | chiaki-web | *Export settings to file* (`.json`) | Everything |
+
+     The import dialog lists what it will apply and what has no browser equivalent. Re-importing never
+     duplicates a console, and it never clears a console PIN or IP that the new file lacks. PS4
+     consoles are skipped.
    - **Register New**, the same dialog as chiaki-ng. Fill in:
      - *Host*: use *Find* to pick it from the LAN, or tick *Broadcast*.
      - *PSN Account-ID*: if you don't have it, use *PSN Login* or *Public Lookup*.
@@ -70,9 +81,17 @@ The Settings screen follows chiaki-ng's desktop tabs:
 
 - **Per-browser settings:** console list, PSN Account-ID and verbose logging are stored on the server.
   Everything else is per browser, so your phone and PC can use different profiles and key maps.
-- **Not carried over from the desktop app:** settings that only apply to a native app have no browser
-  equivalent. That covers libplacebo render settings, Vulkan, Steam Deck options, the mic and speech
-  processing, Dpad touchpad emulation, controller remapping and hole punching.
+- **Imported from chiaki-ng:** Action On Disconnect, Audio/Video, Streamer Mode, the Stream Menu
+  shortcut and combo, Hardware Decoder, Window Type (Fullscreen, Zoom and Stretch also turn on start
+  fullscreen), double-click fullscreen, Hide Cursor, Local and Remote PS5 profiles (resolution, FPS,
+  bitrate, codec), Audio Buffer Size, Volume, Output Device (matched by name), Weak Wifi, Packet Loss
+  Max, IDR on FEC Failure, Stream Stats, Keyboard as controller, Mouse Touchpad, Buttons By Position,
+  Invert Gyro, Rumble Haptics, the full keyboard map (chiaki-ng's defaults plus your changes), Verbose
+  Logging, Auto-Connect and Hidden Consoles.
+- **Not carried over (native-only):** settings that only make sense in a native app have no browser
+  equivalent and are listed as skipped in the import dialog. That covers libplacebo, Vulkan and the
+  renderer, Steam Deck options, the mic and speech processing, Dpad touchpad emulation, controller
+  remapping, hole punching, window size and zoom factor, and PS4 profiles.
 
 Logs: `journalctl -u chiaki-web -f`. For protocol-level logging, add
 `Environment=CHIAKI_WEBD_VERBOSE=1` to the service.
@@ -198,7 +217,10 @@ Verified so far:
   password, LAN discovery, PIN pairing (including the error for a wrong PIN), console PIN
   auto-entry, the login-PIN prompt, all eight settings tabs, key remapping, export, and
   disconnect.
-- chiaki-ng `.ini` import was checked against 40 files written by real Qt `QSettings`, with random
+- Import was checked against files written exactly as each app writes them: chiaki-ng desktop `.ini` and
+  legacy `Chiaki.conf` via real Qt `QSettings`, Android JSON in Moshi's format, and Switch `chiaki.conf`.
+  All of them were also imported end to end in Chrome.
+- chiaki-ng `.ini` parsing was checked against 40 files written by real Qt `QSettings`, with random
   and edge-case key bytes: all 60 consoles matched exactly.
 
 **Not yet tested on a real PS5 or a real DualSense.** Check these first:

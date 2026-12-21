@@ -15,7 +15,7 @@ const http = require('http');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
 const { WebSocketServer } = require('ws');
-const { parseChiakiNgExport } = require('./chiaki-ini');
+const { parseAnyExport } = require('./imports');
 
 const CONFIG_PATH = process.env.CHIAKI_WEB_CONFIG || path.join(__dirname, 'config.json');
 const WEB_ROOT = path.join(__dirname, '..', 'web');
@@ -45,6 +45,7 @@ function loadConfig() {
     psn_account_id: null,
     verbose_logging: false,
     consoles: [],
+    hidden: [], // MACs of discovered consoles hidden from the list (chiaki-ng "Hidden Consoles")
   };
   let c = {};
   if (fs.existsSync(CONFIG_PATH)) c = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
@@ -268,7 +269,7 @@ async function handleApi(req, res, url, cfg) {
   if (p === '/api/consoles' && m === 'GET') {
     const states = await Promise.all(cfg.consoles.map((c) => discoverOne(cfg, c.host)));
     return sendJson(res, 200, {
-      ok: true, network: networkOf(req), busy: active ? active.consoleId : null,
+      ok: true, network: networkOf(req), busy: active ? active.consoleId : null, hidden: cfg.hidden || [],
       consoles: cfg.consoles.map((c, i) => ({ ...publicConsole(c), state: states[i].state || 'unknown', app: states[i].app || '' })),
     });
   }
@@ -277,7 +278,17 @@ async function handleApi(req, res, url, cfg) {
     return sendJson(res, 200, { ok: true, hosts: found.map((h) => ({
       host: h.host, name: h.name, state: h.state, app: h.app, mac: macFromHostId(h.host_id),
       registered: cfg.consoles.some((c) => c.mac && c.mac === macFromHostId(h.host_id)),
+      hidden: (cfg.hidden || []).includes(macFromHostId(h.host_id)),
     })) });
+  }
+  if (p === '/api/hidden' && m === 'POST') {
+    const { mac, hidden } = await readJson(req);
+    const id = macFromHostId(mac);
+    if (id.length !== 12) return sendJson(res, 400, { ok: false, error: 'Bad MAC' });
+    cfg.hidden = (cfg.hidden || []).filter((x) => x !== id);
+    if (hidden) cfg.hidden.push(id);
+    saveConfig(cfg);
+    return sendJson(res, 200, { ok: true });
   }
   const cm = /^\/api\/consoles\/([0-9a-f]{12})(\/wake)?$/.exec(p);
   if (cm) {
@@ -379,36 +390,35 @@ async function handleApi(req, res, url, cfg) {
     return sendJson(res, 200, {
       chiaki_web_export: 1, exported: new Date().toISOString(),
       psn_account_id: cfg.psn_account_id, verbose_logging: !!cfg.verbose_logging,
+      hidden: cfg.hidden || [],
       consoles: cfg.consoles,
     });
   }
   if (p === '/api/import' && m === 'POST') {
     // Parse only; the browser shows what it found and then calls /api/import/apply
-    const { content } = await readJson(req, 2 * 1024 * 1024);
-    if (typeof content !== 'string' || !content.trim()) return sendJson(res, 400, { ok: false, error: 'Empty file' });
+    const { content } = await readJson(req, 4 * 1024 * 1024);
     let parsed;
-    const t = content.trim();
-    if (t.startsWith('{')) {
-      let j; try { j = JSON.parse(t); } catch { return sendJson(res, 400, { ok: false, error: 'Not valid JSON' }); }
-      if (!j.chiaki_web_export) return sendJson(res, 400, { ok: false, error: 'Not a chiaki-web settings export' });
-      parsed = { kind: 'chiaki-web', consoles: (j.consoles || []).filter((c) => HEX32.test(c.regist_key) && HEX32.test(c.morning)),
-        psn_account_id: j.psn_account_id || null, client: j.client || null, verbose_logging: j.verbose_logging };
-    } else {
-      const r = parseChiakiNgExport(t);
-      if (!r.hosts.length) return sendJson(res, 400, { ok: false, error: 'No registered PS5 found in that chiaki-ng file' });
-      parsed = { kind: 'chiaki-ng', consoles: r.hosts, psn_account_id: r.psn_account_id, client: null };
+    try { parsed = parseAnyExport(content); } catch (e) { return sendJson(res, 400, { ok: false, error: e.message }); }
+    // Fill in what the source app didn't store: IPs (found by MAC on the LAN)
+    // and MACs (asked from the console at its IP; the Switch file has none)
+    let found = null;
+    for (const c of parsed.consoles) {
+      if (!c.host && c.mac) {
+        found = found || await discoverAll(cfg);
+        c.host = (found.find((h) => macFromHostId(h.host_id) === c.mac) || {}).host || null;
+      }
+      if (!c.mac && c.host && IPV4.test(c.host)) {
+        const d = await discoverOne(cfg, c.host);
+        if (d.host_id) c.mac = macFromHostId(d.host_id);
+      }
     }
-    // chiaki-ng doesn't store an IP for auto-discovered consoles: find it by MAC
-    if (parsed.consoles.some((c) => !c.host)) {
-      const found = await discoverAll(cfg);
-      for (const c of parsed.consoles)
-        if (!c.host && c.mac) c.host = (found.find((h) => macFromHostId(h.host_id) === c.mac) || {}).host || null;
-    }
-    return sendJson(res, 200, { ok: true, ...parsed, consoles: parsed.consoles.map((c) => ({
-      nickname: c.nickname, mac: c.mac, host: c.host, regist_key: c.regist_key, morning: c.morning,
-      console_pin: c.console_pin || '', auto_connect: !!c.auto_connect,
-      exists: cfg.consoles.some((x) => x.mac && x.mac === c.mac),
-    })) });
+    return sendJson(res, 200, { ok: true, kind: parsed.kind, label: parsed.label, report: parsed.report,
+      psn_account_id: parsed.psn_account_id, client: parsed.client, server: parsed.server,
+      consoles: parsed.consoles.map((c) => ({
+        nickname: c.nickname, mac: c.mac, host: c.host, regist_key: c.regist_key, morning: c.morning,
+        console_pin: c.console_pin || '', auto_connect: !!c.auto_connect,
+        exists: cfg.consoles.some((x) => (x.mac && x.mac === c.mac) || (x.regist_key === c.regist_key)),
+      })) });
   }
   if (p === '/api/import/apply' && m === 'POST') {
     const b = await readJson(req, 64 * 1024);
@@ -416,8 +426,21 @@ async function handleApi(req, res, url, cfg) {
     for (const c of b.consoles || []) {
       if (!HEX32.test(c.regist_key || '') || !HEX32.test(c.morning || '')) continue;
       if (c.host && !IPV4.test(c.host)) continue;
-      upsertConsole(cfg, makeConsole(c)); n++;
+      const con = makeConsole(c);
+      // same pairing imported again without a MAC: replace, don't duplicate
+      const same = cfg.consoles.find((x) => x.regist_key === con.regist_key && x.morning === con.morning);
+      if (same && !c.mac) con.id = same.id;
+      // re-importing from a source that lacks a field must not wipe it
+      const prev = cfg.consoles.find((x) => x.id === con.id);
+      if (prev) {
+        if (!con.console_pin) con.console_pin = prev.console_pin || '';
+        if (!con.host) con.host = prev.host;
+        if (!con.auto_connect) con.auto_connect = !!prev.auto_connect;
+      }
+      if (con.auto_connect) for (const x of cfg.consoles) if (x.id !== con.id) x.auto_connect = false;
+      upsertConsole(cfg, con); n++;
     }
+    if (Array.isArray(b.hidden)) cfg.hidden = [...new Set([...(cfg.hidden || []), ...b.hidden.map(macFromHostId).filter((x) => x.length === 12)])];
     if (typeof b.psn_account_id === 'string' && /^[A-Za-z0-9+/]{11}=$/.test(b.psn_account_id)) cfg.psn_account_id = b.psn_account_id;
     if (typeof b.verbose_logging === 'boolean') cfg.verbose_logging = b.verbose_logging;
     saveConfig(cfg);

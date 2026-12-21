@@ -35,10 +35,10 @@ export const DEFAULTS = {
   version: 2,
   // General
   actionOnDisconnect: 'ask',      // ask | sleep | nothing
-  audioVideo: 'both',             // both | no-audio | no-video
+  audioVideo: 'both',             // both | no-audio | no-video | neither
   streamerMode: false,
   menuShortcut: true,
-  menuCombo: 'l1+r1+l3+r3',
+  menuComboButtons: [9, 10, 11, 12], // chiaki-ng indices: 9 L1, 10 R1, 11 L3, 12 R3
   // Video
   hwDecoder: 'auto',              // auto | hardware | software
   windowType: 'fit',              // fit | zoom | stretch
@@ -54,6 +54,7 @@ export const DEFAULTS = {
   audioBuffer: 50,                // ms
   volume: 100,                    // %
   outputDevice: '',
+  outputDeviceName: '',           // from a chiaki-ng import; matched by label
   weakWifi: 3,                    // % dropped
   packetLossMax: 5,               // %
   idrOnFec: false,
@@ -63,7 +64,8 @@ export const DEFAULTS = {
   keyboardAsController: true,
   mouseTouchpad: false,
   buttonsByPosition: false,
-  rumble: 'normal',               // off | weak | normal | strong
+  rumble: 'normal',               // off | veryweak | weak | normal | strong | verystrong
+  gyroInverted: false,
 };
 
 const KEY = 'cw.settings';
@@ -83,10 +85,16 @@ export function loadSettings() {
 export function saveSettings(s) {
   try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {}
 }
+// Apply an imported (possibly partial) settings object on top of the current ones
 export function importSettings(s, obj) {
-  Object.assign(s, merge(DEFAULTS, obj));
+  Object.assign(s, merge(s, obj));
   saveSettings(s);
 }
+
+// chiaki-ng's stream-menu button list: index 1..16 -> chiaki button bit (1 << (i-1))
+export const COMBO_BUTTONS = ['Not Used', 'Cross', 'Moon', 'Box', 'Pyramid', 'Dpad Left', 'Dpad Right', 'Dpad Up', 'Dpad Down',
+  'L1', 'R1', 'L3', 'R3', 'Options', 'Share', 'Touchpad', 'PS'];
+export const comboMask = (s) => (s.menuComboButtons || []).reduce((m, i) => (i > 0 ? m | (1 << (i - 1)) : m), 0);
 
 // ------------------------------------------------------------------ form helpers
 
@@ -152,10 +160,15 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
   const TABS = {
     General: () => [
       row('Action On Disconnect:', select(s, 'actionOnDisconnect', [['ask', 'Ask'], ['sleep', 'Enter Rest Mode'], ['nothing', 'Do Nothing']])),
-      row('Audio/Video:', select(s, 'audioVideo', [['both', 'Audio and Video Enabled'], ['no-audio', 'Audio Disabled'], ['no-video', 'Video Disabled']])),
+      row('Audio/Video:', select(s, 'audioVideo', [['both', 'Audio and Video Enabled'], ['no-audio', 'Audio Disabled'], ['no-video', 'Video Disabled'], ['neither', 'Audio and Video Disabled']])),
       row('Streamer Mode (Hides Info)', check(s, 'streamerMode', hooks.refreshHome), 'Hides console names, IPs and MAC addresses'),
       row('Stream Menu Shortcut Enabled', check(s, 'menuShortcut')),
-      row('Stream Menu Combo:', select(s, 'menuCombo', [['l1+r1+l3+r3', 'L1+R1+L3+R3'], ['l1+r1+options', 'L1+R1+Options'], ['ps+options', 'PS+Options'], ['l3+r3', 'L3+R3']])),
+      row('Stream Menu Combo:', h('span', { class: 'row gap wrap' }, [0, 1, 2, 3].map((i) => {
+        const el = h('select', { onchange: () => { s.menuComboButtons[i] = +el.value; saveSettings(s); } },
+          COMBO_BUTTONS.map((t, v) => h('option', { value: v }, t)));
+        el.value = String(s.menuComboButtons[i] || 0);
+        return el;
+      }))),
     ],
     Video: () => [
       row('Hardware Decoder:', select(s, 'hwDecoder', [['auto', 'Auto'], ['hardware', 'Hardware only'], ['software', 'Software only']]),
@@ -180,11 +193,14 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
       ];
     },
     'Audio/Wifi': () => {
-      const dev = h('select', { onchange: () => { s.outputDevice = dev.value; saveSettings(s); } }, h('option', { value: '' }, 'Auto'));
+      const dev = h('select', { onchange: () => {
+        s.outputDevice = dev.value; s.outputDeviceName = dev.selectedOptions[0]?.dataset.label || ''; saveSettings(s);
+      } }, h('option', { value: '' }, 'Auto'));
       navigator.mediaDevices?.enumerateDevices?.().then((ds) => {
         ds.filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default')
-          .forEach((d, i) => dev.append(h('option', { value: d.deviceId }, d.label || `Output ${i + 1}`)));
+          .forEach((d, i) => dev.append(h('option', { value: d.deviceId, 'data-label': d.label }, d.label || `Output ${i + 1}`)));
         dev.value = s.outputDevice;
+        if (!dev.value && s.outputDeviceName) dev.append(h('option', { value: '', selected: true }, `${s.outputDeviceName} (from chiaki-ng, matched at stream start)`));
       }).catch(() => {});
       const canPick = 'setSinkId' in AudioContext.prototype;
       return [
@@ -225,7 +241,8 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
       row('Keyboard as controller', check(s, 'keyboardAsController')),
       row('Enable Mouse Touchpad', check(s, 'mouseTouchpad'), 'Mouse or finger on the video acts as the touchpad; right-click or two-finger tap clicks it'),
       row('Buttons By Position:', check(s, 'buttonsByPosition'), 'Use buttons by position instead of by label (Nintendo-style pads)'),
-      row('Rumble Haptics:', select(s, 'rumble', [['off', 'Off'], ['weak', 'Weak'], ['normal', 'Normal'], ['strong', 'Strong']])),
+      row('Rumble Haptics:', select(s, 'rumble', [['off', 'Off'], ['veryweak', 'Very weak'], ['weak', 'Weak'], ['normal', 'Normal'], ['strong', 'Strong'], ['verystrong', 'Very Strong']])),
+      row('Invert Gyro', check(s, 'gyroInverted'), 'Flip motion controls (DualSense over WebHID)'),
     ],
     Config: () => hooks.configTab(h),
   };

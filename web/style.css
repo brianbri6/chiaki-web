@@ -97,3 +97,5 @@ code { font-family: ui-monospace, monospace; font-size: .85rem; }
 #toolbar.pinned { opacity: 1; pointer-events: auto; }
 #stream-view.hide-cursor { cursor: none; }
 #stream-view.hide-cursor.show-cursor { cursor: default; }
+#import-report details { font-size: .9rem; }
+#import-report ul { margin: 6px 0 0; padding-left: 20px; }

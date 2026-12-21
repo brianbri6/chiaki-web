@@ -140,7 +140,8 @@
       <h2 class="plain">Import settings</h2>
       <p class="muted small" id="import-kind"></p>
       <div id="import-consoles"></div>
-      <label class="row gap" id="import-client-row" hidden><input id="import-client" type="checkbox" checked> Also import this browser's settings (profiles, keys, controllers)</label>
+      <div id="import-report"></div>
+      <label class="row gap" id="import-client-row" hidden><input id="import-client" type="checkbox" checked> <span id="import-client-label"></span></label>
       <p id="import-error" class="error" role="alert"></p>
       <div class="row gap end">
         <button type="button" data-close>Cancel</button>
@@ -156,7 +157,7 @@
     </form>
   </dialog>
 
-  <input type="file" id="import-file" accept=".ini,.json,text/plain,application/json" hidden>
+  <input type="file" id="import-file" accept=".ini,.conf,.json,.txt,text/plain,application/json" hidden>
   <div id="toast" role="status" hidden></div>
   <script type="module" src="app.js"></script>
 </body>

@@ -1,5 +1,5 @@
 import { DualSenseHID, BTN } from './dualsense.js';
-import { loadSettings, importSettings, renderSettings, QUALITY_LADDER, ACTIONS, h } from './settings.js';
+import { loadSettings, importSettings, renderSettings, QUALITY_LADDER, ACTIONS, comboMask, h } from './settings.js';
 
 const $ = (id) => document.getElementById(id);
 const s = loadSettings();
@@ -80,11 +80,12 @@ const STATE_LABEL = { ready: 'On', standby: 'Rest mode', offline: 'Not respondin
 async function loadConsoles() {
   const r = await api('/api/consoles');
   if (!r.ok) return;
-  state.consoles = r.consoles; state.network = r.network; state.busy = r.busy;
+  state.consoles = r.consoles; state.network = r.network; state.busy = r.busy; state.hiddenMacs = r.hidden || [];
 }
 async function loadDiscovered() {
   const r = await api('/api/discover').catch(() => ({}));
-  state.discovered = r.ok ? r.hosts.filter((x) => !x.registered) : [];
+  state.discovered = r.ok ? r.hosts.filter((x) => !x.registered && !x.hidden) : [];
+  state.hiddenFound = r.ok ? r.hosts.filter((x) => x.hidden) : [];
 }
 
 async function goHome() {
@@ -113,6 +114,7 @@ function renderHome() {
     h('div', { class: 'grow' },
       h('h2', { class: 'plain' }, mask(d.name || 'PS5', 'name')),
       h('p', { class: 'muted small' }, `Found on network · ${mask(d.host, 'ip')} · not registered`)),
+    h('button', { title: 'Hide this console', onclick: async () => { await api('/api/hidden', { json: { mac: d.mac, hidden: true } }); goHome(); } }, 'Hide'),
     h('button', { class: 'primary', onclick: () => openPair({ host: d.host }) }, 'Register'))));
 
   $('empty-state').hidden = state.consoles.length > 0;
@@ -224,14 +226,19 @@ let pendingImport = null;
 function showImport(r) {
   pendingImport = r;
   $('import-error').textContent = '';
-  $('import-kind').textContent = r.kind === 'chiaki-ng'
-    ? 'chiaki-ng settings file: the PS5 pairing comes with it, so no PIN is needed. chiaki-ng doesn’t store IPs for auto-found consoles, so those were looked up on the LAN.'
-    : 'chiaki-web settings export.';
+  $('import-kind').textContent = `${r.label}.` + (r.consoles.length ? ' The PS5 pairing comes with it, so no PIN is needed. Missing IPs were looked up on the LAN.' : '');
+  const rep = r.report || { applied: [], unsupported: [] };
+  $('import-report').replaceChildren(
+    rep.applied.length ? h('details', { open: rep.applied.length <= 8 }, h('summary', {}, `Will import (${rep.applied.length})`),
+      h('ul', { class: 'small' }, rep.applied.map((x) => h('li', {}, x)))) : null,
+    rep.unsupported.length ? h('details', {}, h('summary', {}, `No browser equivalent, skipped (${rep.unsupported.length})`),
+      h('ul', { class: 'small muted' }, rep.unsupported.map((x) => h('li', {}, x)))) : null);
   $('import-consoles').replaceChildren(...r.consoles.map((c, i) => h('div', { class: 'import-row' },
     h('label', { class: 'row gap' }, h('input', { type: 'checkbox', checked: true, 'data-i': i, class: 'imp-check' }),
       h('b', {}, mask(c.nickname, 'name')), h('span', { class: 'muted small' }, mask(fmtMac(c.mac), 'mac') + (c.exists ? ' · replaces existing' : ''))),
     h('label', {}, 'IP', h('input', { class: 'imp-host', 'data-i': i, value: c.host || '', placeholder: 'not found, type the PS5 IP', inputmode: 'decimal' })))));
   $('import-client-row').hidden = !r.client;
+  $('import-client-label').textContent = r.kind === 'web' ? 'Also import this browser’s settings (profiles, keys, controllers)' : 'Also import its settings into this browser (profiles, keys, controllers, audio, video)';
   $('import-dialog').showModal();
 }
 $('import-form').addEventListener('submit', async (e) => {
@@ -241,11 +248,15 @@ $('import-form').addEventListener('submit', async (e) => {
     const i = +c.dataset.i;
     return { ...r.consoles[i], host: document.querySelector(`.imp-host[data-i="${i}"]`).value.trim() || null };
   });
-  const res = await api('/api/import/apply', { json: { consoles: chosen, psn_account_id: r.psn_account_id, verbose_logging: r.verbose_logging } });
+  const srv = r.server || {};
+  const res = await api('/api/import/apply', { json: { consoles: chosen, psn_account_id: r.psn_account_id, verbose_logging: srv.verbose_logging, hidden: srv.hidden } });
   if (!res.ok) { $('import-error').textContent = res.error; return; }
   if (r.client && $('import-client').checked) importSettings(s, r.client);
   $('import-dialog').close();
-  toast(`Imported ${res.imported} console${res.imported === 1 ? '' : 's'}${r.psn_account_id ? ' and PSN Account-ID' : ''}`);
+  const parts = [`${res.imported} console${res.imported === 1 ? '' : 's'}`];
+  if (r.psn_account_id) parts.push('PSN Account-ID');
+  if (r.client && $('import-client').checked) parts.push('settings');
+  toast(`Imported ${parts.join(', ')}`);
   refreshAfterChange();
 });
 
@@ -266,8 +277,9 @@ async function refreshAfterChange() {
 // ------------------------------------------------------------------ settings view
 
 let settingsUI = null;
+const loadHidden = loadConsoles;
 async function openSettings(tab) {
-  await loadConsoles();
+  await Promise.all([loadConsoles(), loadDiscovered()]);
   show('settings-view');
   settingsUI = renderSettings({
     s, root: $('tab-body'), tabsEl: $('tabs'), api,
@@ -318,6 +330,14 @@ function consolesTab() {
       h('button', { onclick: () => $('import-file').click() }, 'Import from chiaki-ng…')),
     h('h2', {}, 'Registered Consoles'),
     ...(list.length ? list : [h('p', { class: 'muted' }, 'None yet.')]),
+    ...(state.hiddenMacs?.length ? [h('h2', {}, 'Hidden Consoles'), ...state.hiddenMacs.map((mac) => {
+      const seen = (state.hiddenFound || []).find((x) => x.mac === mac);
+      return h('div', { class: 'setting' }, h('div', { class: 'setting-label' }, seen ? mask(seen.name, 'name') : 'PS5',
+        h('div', { class: 'muted small' }, mask(fmtMac(mac), 'mac'))),
+        h('div', { class: 'setting-control' }, h('button', { onclick: async () => {
+          await api('/api/hidden', { json: { mac, hidden: false } }); await loadHidden(); settingsUI.show('Consoles');
+        } }, 'Unhide')));
+    })] : []),
   ];
 }
 
@@ -384,7 +404,7 @@ window.addEventListener('gamepaddisconnected', updateControllerLabel);
 async function attachHid(device) {
   const ds = new DualSenseHID({
     onState: (st) => { input.pad = st; sendPad(); },
-    onMotion: (g, a) => session?.sendMotion(g, a),
+    onMotion: (g, a) => session?.sendMotion(s.gyroInverted ? g.map((x) => -x) : g, a),
     onDisconnect: () => { input.hid = null; updateControllerLabel(); toast('DualSense disconnected'); },
   });
   await ds.open(device);
@@ -439,12 +459,6 @@ function readKeyboard() {
   };
 }
 
-const COMBOS = {
-  'l1+r1+l3+r3': BTN.L1 | BTN.R1 | BTN.L3 | BTN.R3,
-  'l1+r1+options': BTN.L1 | BTN.R1 | BTN.OPTIONS,
-  'ps+options': BTN.PS | BTN.OPTIONS,
-  'l3+r3': BTN.L3 | BTN.R3,
-};
 
 function encodePad(p) {
   const b = new ArrayBuffer(25);
@@ -473,7 +487,7 @@ function sendPad() {
   if (input.mouse.click) p.buttons |= BTN.TOUCHPAD;
 
   // Stream menu shortcut (chiaki-ng's L1+R1+L3+R3 by default)
-  const combo = COMBOS[s.menuCombo];
+  const combo = comboMask(s);
   const down = !!(s.menuShortcut && combo && (p.buttons & combo) === combo);
   if (down && !input.comboWasDown) toggleMenu();
   input.comboWasDown = down;
@@ -519,7 +533,7 @@ $('video').addEventListener('contextmenu', (e) => { if (s.mouseTouchpad) e.preve
 
 let session = null;
 let sessionOverride = null; // quality picked from the in-stream menu, this connection only
-const RUMBLE_SCALE = { off: 0, weak: 0.5, normal: 1, strong: 1.6 };
+const RUMBLE_SCALE = { off: 0, veryweak: 0.25, weak: 0.5, normal: 1, strong: 1.6, verystrong: 2.4 };
 
 function activeBaseProfile() {
   const which = s.useProfile === 'auto' ? (state.network === 'remote' ? 'remote' : 'local') : s.useProfile;
@@ -577,7 +591,7 @@ class StreamSession {
     $('stream-status').hidden = false;
     buildProfileMenu(this.profile);
     if (s.autoFullscreen) toggleFullscreen(true);
-    if (s.audioVideo !== 'no-audio') await this.setupAudio().catch((e) => console.warn('audio', e));
+    if (s.audioVideo !== 'no-audio' && s.audioVideo !== 'neither') await this.setupAudio().catch((e) => console.warn('audio', e));
     const p = this.profile;
     const q = new URLSearchParams({ console: this.consoleId, res: p.res, fps: p.fps, bitrate: p.bitrate, codec: this.codec,
       loss: (s.packetLossMax / 100).toFixed(2), idr: s.idrOnFec ? '1' : '0' });
@@ -607,11 +621,11 @@ class StreamSession {
         $('stream-status').textContent = `Starting ${ev.width}×${ev.height} @ ${ev.fps} fps, ${(ev.bitrate / 1000).toFixed(1)} Mbps…`;
         break;
       case 'connected':
-        $('stream-status').hidden = s.audioVideo !== 'no-video';
-        if (s.audioVideo === 'no-video') $('stream-status').textContent = 'Video disabled (Settings → General)';
+        $('stream-status').hidden = s.audioVideo !== 'no-video' && s.audioVideo !== 'neither';
+        if (!$('stream-status').hidden) $('stream-status').textContent = `${s.audioVideo === 'neither' ? 'Audio and video' : 'Video'} disabled (Settings → General)`;
         input.lastSent = ''; sendPad();
         break;
-      case 'audio_header': if (s.audioVideo !== 'no-audio') this.configureAudio(ev); break;
+      case 'audio_header': if (s.audioVideo !== 'no-audio' && s.audioVideo !== 'neither') this.configureAudio(ev); break;
       case 'login_pin': {
         const pin = prompt(ev.incorrect ? 'Wrong PIN. Enter the PS5 Remote Play login PIN:' : 'Enter the PS5 Remote Play login PIN:');
         if (pin) this.sendJson({ cmd: 'pin', pin });
@@ -700,7 +714,7 @@ class StreamSession {
     if (buf[0] === 1) {
       const isKey = (buf[1] & 1) === 1;
       this.trackLoss((buf[2] | (buf[3] << 8) | (buf[4] << 16) | (buf[5] << 24)) >>> 0);
-      if (s.audioVideo === 'no-video') return;
+      if (s.audioVideo === 'no-video' || s.audioVideo === 'neither') return;
       const data = buf.subarray(6);
       if (this.needKey) {
         if (!isKey) return;
@@ -725,7 +739,12 @@ class StreamSession {
 
   async setupAudio() {
     this.actx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
-    if (s.outputDevice && this.actx.setSinkId) await this.actx.setSinkId(s.outputDevice).catch(() => toast('Saved audio output not found, using default'));
+    let sink = s.outputDevice;
+    if (!sink && s.outputDeviceName && this.actx.setSinkId) {
+      const ds = await navigator.mediaDevices?.enumerateDevices?.().catch(() => []) || [];
+      sink = (ds.find((d) => d.kind === 'audiooutput' && d.label && (d.label === s.outputDeviceName || d.label.includes(s.outputDeviceName))) || {}).deviceId || '';
+    }
+    if (sink && this.actx.setSinkId) await this.actx.setSinkId(sink).catch(() => toast('Saved audio output not found, using default'));
     await this.actx.audioWorklet.addModule('audio-worklet.js');
     this.player = new AudioWorkletNode(this.actx, 'pcm-player', { outputChannelCount: [2] });
     this.player.port.postMessage({ config: { targetMs: s.audioBuffer, maxMs: Math.max(s.audioBuffer * 3, 80) } });
