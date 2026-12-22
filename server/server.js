@@ -492,7 +492,7 @@ async function handleHttp(req, res) {
 
 const VIDEO = 1, AUDIO = 2, EVENT = 3, HAPTICS = 4;
 const IN_PAD = 1, IN_MOTION = 2, IN_COMMAND = 3, IN_MIC = 4;
-const ALLOWED_CMDS = new Set(['idr', 'stop', 'home', 'sleep', 'pin', 'mic']);
+const ALLOWED_CMDS = new Set(['idr', 'stop', 'home', 'sleep', 'pin', 'mic', 'haptics']);
 let active = null; // { ws, proc, consoleId }
 
 function frame(type, payload) {
@@ -600,7 +600,7 @@ function startSession(ws, params) {
     if (!ALLOWED_CMDS.has(msg.cmd)) return;
     const out = { cmd: msg.cmd };
     if (msg.cmd === 'pin') out.pin = String(msg.pin || '').replace(/\D/g, '').slice(0, 8);
-    if (msg.cmd === 'mic') out.on = msg.on === true;
+    if (msg.cmd === 'mic' || msg.cmd === 'haptics') out.on = msg.on === true;
     toWebd(IN_COMMAND, Buffer.from(JSON.stringify(out)));
   });
   ws.on('close', () => {
