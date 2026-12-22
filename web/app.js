@@ -558,11 +558,14 @@ function updateControllerLabel() {
   const pads = connectedPads();
   const c = ctl.active || pickController();
   let txt = s.keyboardAsController ? 'No controller · keyboard works' : 'No controller';
-  if (c?.kind === 'hid') txt = `${input.hid.name} · full support`;
+  if (c?.kind === 'hid') txt = `${input.hid.name} · connected`;
   else if (c?.kind === 'gp') txt = `${padName(c.gp)} · buttons & sticks${input.hid?.device && c.key === 'dualsense' ? ' (WebHID not responding)' : ''}`;
   const others = pads.length + (input.hid?.device && !pads.some((g) => padKey(g) === 'dualsense') ? 1 : 0) - (c ? 1 : 0);
   if (c && others > 0) txt += ` · +${others} more`;
-  for (const el of document.querySelectorAll('.controller-label')) el.textContent = txt;
+  for (const el of document.querySelectorAll('.controller-label')) {
+    // stream menu: "DualSense (USB) · connected · 🔌 75% charging" (battery follows in #battery-label)
+    el.textContent = el.closest('#stream-view') ? txt.replace(/ · \+\d+ more$/, '') : txt;
+  }
   // a DualSense visible as a plain gamepad but not yet allowed for WebHID: offer the one-time tap
   const dsSeen = pads.some((g) => padKey(g) === 'dualsense');
   const offer = DualSenseHID.supported() && !input.hid?.device;
@@ -1308,8 +1311,8 @@ function batteryStat() {
 // Stream menu: DualSense battery next to the controller name
 setInterval(() => {
   const el = $('battery-label');
-  const txt = batteryStat().replace(/^ · /, '');
-  el.hidden = !txt || !session;
+  const txt = input.hid?.device && input.hid.batteryText ? `· ${input.hid.batteryText}` : '';
+  el.hidden = !txt || !session || ctl.active?.kind !== 'hid';
   el.textContent = txt;
   el.classList.toggle('low', !!input.hid?.battery && input.hid.battery.state === 'discharging' && input.hid.battery.pct !== null && input.hid.battery.pct <= 15);
 }, 1000);

@@ -146,5 +146,5 @@ code { font-family: ui-monospace, monospace; font-size: .85rem; }
 
 #mic-btn.on { background: var(--accent); border-color: var(--accent); }
 
-#battery-label { color: var(--text); font-size: .8rem; white-space: nowrap; }
+#battery-label { margin-left: -.15rem; color: var(--muted); font-size: .8rem; white-space: nowrap; }
 #battery-label.low { color: var(--error); font-weight: 600; }
