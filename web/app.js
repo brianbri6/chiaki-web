@@ -624,21 +624,13 @@ function scheduleHidReattach() {
 }
 
 // The controller in use went away mid-stream (unplugged, sleep, battery, BT drop).
-// Remote Play has a single virtual controller and no "disconnected" message, so:
-// release every button at once, then (by default) tap PS so the PS5 menu opens,
-// which pauses most games, the same thing a PS5 does when its pad drops.
-let lostAt = 0;
+// Same as chiaki-ng (StreamSession::UpdateGamepads): drop it and send the state
+// of whatever is left (another pad, keyboard, touch), or nothing pressed. No
+// button is pressed for you; a game that pauses on release does that itself.
 function controllerLost(name) {
   input.virtual = 0;
-  sendPad(); // whatever is left (another pad, keyboard) or neutral: nothing stays held
-  if (!session || performance.now() - lostAt < 3000) return;
-  lostAt = performance.now();
-  const pause = s.onControllerLost !== 'release';
-  if (pause) {
-    input.virtual |= BTN.PS; sendPad();
-    setTimeout(() => { input.virtual &= ~BTN.PS; sendPad(); }, 150);
-  }
-  notice(pause ? 'Opened the PS5 menu to pause the game. Reconnect it to carry on.' : 'All buttons released. Reconnect it to carry on.', 8000, true, `${name} disconnected`);
+  sendPad();
+  if (session) toast(`${name} disconnected`, 3000);
 }
 window.addEventListener('gamepaddisconnected', (e) => {
   const key = padKey(e.gamepad);
