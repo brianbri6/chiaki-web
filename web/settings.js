@@ -72,6 +72,7 @@ export const DEFAULTS = {
   navProtection: true,            // while streaming: confirm refresh/close, double Back to end the stream
   dualsenseHaptics: 'audio',      // audio (USB haptics, like chiaki-ng) | rumble
   hapticIntensity: 100,           // % (chiaki-ng "True Haptics Intensity" / haptic_override)
+  hapticsDeviceName: '',          // audio output used for haptics ('' = find the DualSense automatically)
   touchControls: 'auto',
   touchOpacity: 100,              // % for the full on-screen controller
   touchpadOnlyOpacity: 0,         // % for Touchpad Only (0 = invisible, still touchable)
@@ -282,6 +283,7 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
       row('DualSense Haptics:', select(s, 'dualsenseHaptics', [['audio', 'True haptics over USB audio (like chiaki-ng)'], ['rumble', 'Rumble emulation']]),
         'USB only. The PS5’s haptics audio is played on the DualSense’s actuators through its own audio device.'),
       row('Haptics audio', h('button', { onclick: () => hooks.enableAndTestHaptics() }, 'Enable & test haptics'), hooks.hapticsStatus()),
+      hooks.hapticsDiag(),
       row('True Haptics Intensity:', (() => {
         const out = h('span', { class: 'range-val' }, `${s.hapticIntensity}%`);
         const el = h('input', { type: 'range', min: 0, max: 200, step: 10, value: s.hapticIntensity,
