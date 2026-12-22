@@ -539,6 +539,22 @@ async function ensureHaptics(ask = false) {
   }
 }
 
+// Keep the DualSense's haptics audio open whenever it's attached (so a stream
+// started afterwards gets haptics, and a re-plug mid-stream plays them again);
+// close it when the DualSense goes. The stream itself is not changed.
+let hapticsSyncing = null;
+function syncHaptics() {
+  if (hapticsSyncing) return hapticsSyncing;
+  hapticsSyncing = (async () => {
+    if (hapticsWanted() && !haptics.active) await ensureHaptics(false);
+    if (!hapticsWanted() && haptics.active) await haptics.close();
+    const on = haptics.active;
+    hapticsLog(`haptics ${on ? `on: ${haptics.device.label}` : 'off'} (${!input.hid?.device ? 'no DualSense over WebHID' : input.hid.bluetooth ? 'Bluetooth' : s.dualsenseHaptics !== 'audio' ? 'set to rumble' : on ? 'USB' : 'audio device not opened'})`);
+  })().finally(() => { hapticsSyncing = null; });
+  return hapticsSyncing;
+}
+function hapticsLog(msg) { if (msg !== hapticsLog.last) { hapticsLog.last = msg; hidLog(msg); } }
+
 async function enableAndTestHaptics() {
   if (!input.hid?.device) { toast('Connect the DualSense first (Connect DualSense, USB).'); return; }
   if (input.hid.bluetooth) { toast('Haptics audio needs the USB cable; over Bluetooth rumble emulation is used.', 6000); return; }
@@ -699,7 +715,7 @@ async function attachHid(device, { quiet = false } = {}) {
         onMuteButton: () => { if (input.hid === ds && session) toggleMic(); },
         onDisconnect: (reason) => {
           if (input.hid !== ds) return;
-          input.hid = null; ctl.active = pickController(); haptics.close(); updateControllerLabel(); updateTouchControls();
+          input.hid = null; ctl.active = pickController(); haptics.close().then(syncHaptics); updateControllerLabel(); updateTouchControls();
           // still visible as a plain gamepad? then input carries on, nothing was lost
           if (!connectedPads().some((g) => padKey(g) === 'dualsense')) controllerLost('DualSense');
           else toast('DualSense full support stopped responding; using basic gamepad input');
@@ -719,7 +735,14 @@ async function attachHid(device, { quiet = false } = {}) {
         hidLog(`  ${ds.kind} entry: ${ok ? 'reports flowing' : 'silent'} (${ds.rawText}), attempt ${attempt}`);
         return { ds, ok };
       });
-      const res = (await Promise.all(tries)).filter(Boolean);
+      // first entry that sends wins straight away (a silent ghost entry would
+      // otherwise hold every attach up for its full timeout)
+      const first = await new Promise((resolve) => {
+        let left = tries.length;
+        tries.forEach((t) => t.then((r) => { if (r?.ok) resolve(r.ds); if (--left === 0) resolve(null); }));
+      });
+      if (first) for (const t of tries) t.then((r) => { if (r && r.ds !== first) r.ds.close().catch(() => {}); });
+      const res = first ? [{ ds: first, ok: true }] : (await Promise.all(tries)).filter(Boolean);
       winner = res.find((r) => r.ok)?.ds || null;
       const keep = winner || (attempt === 3 ? (res.find((r) => r.ds.device === device) || res[0])?.ds : null);
       for (const r of res) if (r.ds !== keep) await r.ds.close().catch(() => {});
@@ -735,6 +758,7 @@ async function attachHid(device, { quiet = false } = {}) {
     updateTouchControls();
     if (winner) toast(quiet ? `${ds.name} connected` : `${ds.name} connected: touchpad, motion, haptics and adaptive triggers on`);
     else toast('DualSense opened, but it sends no data over WebHID. Using basic gamepad input meanwhile. Settings → Controllers → DualSense log shows why.', 9000);
+    syncHaptics();
   })().catch((e) => { hidTrouble = true; hidLog(`attach failed: ${e.message}`); toast('Could not open the DualSense: ' + e.message, 7000); updateControllerLabel(); }).finally(() => { hidAttaching = null; });
   return hidAttaching;
 }
@@ -1479,6 +1503,7 @@ async function startStream(consoleId) {
   if (!('VideoDecoder' in window)) { toast('This browser has no WebCodecs. Use Chrome, Edge, or the Quest browser over HTTPS.', 8000); return; }
   if (session) return;
   if (audioEnabled()) audioOut.ensure().catch(() => {}); // inside the click: allowed to start audio
+  haptics.ctx?.resume().catch(() => {}); // opened at page load (no click yet): start it now
   busy.start(); // spinner until the stream screen (with its own centred status) is up
   try {
   if (hapticsWanted()) {
