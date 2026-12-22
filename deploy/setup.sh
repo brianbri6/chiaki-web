@@ -43,6 +43,10 @@ echo "==> Service user and files"
 id chiaki-web >/dev/null 2>&1 || useradd --system --home "$DEST" --shell /usr/sbin/nologin chiaki-web
 mkdir -p "$DEST"
 cp -r "$SRC/streamer" "$SRC/server" "$SRC/web" "$DEST/"
+# record which version is installed (shown in Settings -> Config)
+COMMIT="$(git -C "$SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+CDATE="$(git -C "$SRC" log -1 --format=%cd --date=format:'%Y-%m-%d %H:%M' 2>/dev/null || date '+%Y-%m-%d %H:%M')"
+printf '{"commit":"%s","date":"%s"}\n' "$COMMIT" "$CDATE" > "$DEST/web/version.json"
 chown -R chiaki-web:chiaki-web "$DEST"
 
 echo "==> Building chiaki-ng core + chiaki-webd (Pi 3B+: ~30 min)"

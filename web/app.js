@@ -327,7 +327,7 @@ async function openSettings(tab) {
       network: () => state.network,
       refreshHome: () => {},
       applyVideoLayout,
-      afterRender: updateControllerLabel,
+      afterRender: () => { updateControllerLabel(); showVersion(); },
       hidButton: () => h('button', { hidden: !DualSenseHID.supported(), onclick: connectHid }, 'Connect DualSense (USB / Bluetooth)'),
       testRumble,
       controllerChoices: () => {
@@ -417,7 +417,7 @@ async function configTab() {
     h('div', { class: 'row gap wrap' },
       h('button', { onclick: changePassword }, 'Change password'),
       h('button', { onclick: async () => { await api('/api/logout', { method: 'POST' }); show('login-view'); } }, 'Sign out')),
-    h('p', { class: 'muted small' }, 'chiaki-web, built on chiaki-ng’s core library. AGPL-3.0.'),
+    h('p', { class: 'muted small', id: 'version-line' }, 'chiaki-web, built on chiaki-ng’s core library. AGPL-3.0.'),
   ];
 }
 
@@ -439,6 +439,16 @@ async function testRumble() {
   } catch (e) {
     toast(`Rumble failed: ${e.message}`, 6000);
   }
+}
+
+// Settings → Config: which version the server is serving (written by the installer)
+async function showVersion() {
+  const el = document.getElementById('version-line');
+  if (!el) return;
+  try {
+    const v = await (await fetch('version.json', { cache: 'no-store' })).json();
+    el.textContent = `chiaki-web ${v.commit} (${v.date}), built on chiaki-ng’s core library. AGPL-3.0.`;
+  } catch { el.textContent = 'chiaki-web (version unknown: installed before version tracking; rerun the installer), built on chiaki-ng’s core library. AGPL-3.0.'; }
 }
 
 async function changePassword() {
@@ -1223,7 +1233,7 @@ class StreamSession {
     $('stats').textContent = `${st.frames} fps · ${((st.bytes * 8) / 1e6).toFixed(1)} Mbps · RTT ${st.rtt.toFixed(0)} ms`
       + (st.dropped ? ` · ${st.dropped} skipped` : '') + ` · ${this.profile.res}p${this.profile.fps} ${this.codec.toUpperCase()}`
       + ` · ${this.profile.which === 'remote' ? 'Remote' : 'Local'}`
-      + (input.hid?.device && input.hid.batteryText ? ` · DualSense ${input.hid.batteryText}` : '');
+      + batteryStat();
     st.frames = 0; st.bytes = 0;
   }
 
@@ -1284,6 +1294,16 @@ function notice(text, ms = 5000, isError = true) {
   notice.t = setTimeout(() => { el.hidden = true; }, ms);
 }
 $('notice').addEventListener('click', () => { $('notice').hidden = true; });
+
+// DualSense battery for the stats line; says why when it can't be read
+function batteryStat() {
+  if (input.hid?.device) {
+    if (input.hid.batteryText) return ` · DualSense ${input.hid.batteryText}`;
+    return ' · DualSense battery: n/a (WebHID not responding)';
+  }
+  if (connectedPads().some((g) => padKey(g) === 'dualsense')) return ' · DualSense battery: needs full support (tap “DualSense detected”)';
+  return '';
+}
 
 async function startStream(consoleId) {
   if (!('VideoDecoder' in window)) { toast('This browser has no WebCodecs. Use Chrome, Edge, or the Quest browser over HTTPS.', 8000); return; }
