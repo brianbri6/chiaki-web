@@ -1373,6 +1373,7 @@ class StreamSession {
     input.hid?.setMicMute(false, false); // LED off outside a stream
     touch.releaseAll();
     if (session === this) session = null;
+    if (!session) guardNavigation(false);
     sessionOverride = null;
     setStatus(null);
     $('toolbar').classList.remove('pinned');
@@ -1438,7 +1439,46 @@ async function startStream(consoleId) {
   const profile = activeProfile();
   session = new StreamSession(consoleId, profile, await resolveCodec(profile.codec));
   } finally { busy.end(); }
+  guardNavigation(true);
   await session.start();
+}
+
+// ------------------------------------------------------------------ accidental navigation protection
+// While streaming: refresh / close tab / typing a URL asks "Leave site?";
+// Back (button, Alt+Left, mouse side button, Android swipe-back) is caught
+// and needs a second press within 2 s, which ends the stream instead of
+// leaving the page; pull-to-refresh and overscroll gestures are off.
+let navGuard = false, backArmedAt = 0;
+function guardNavigation(on) {
+  on = on && s.navProtection !== false;
+  if (on === navGuard) return;
+  navGuard = on;
+  document.documentElement.classList.toggle('nav-guard', on);
+  if (on) history.pushState({ chiakiStream: true }, '');
+  else if (history.state?.chiakiStream) history.back(); // drop our extra entry
+}
+window.addEventListener('beforeunload', (e) => {
+  if (!navGuard || !session) return;
+  e.preventDefault();
+  e.returnValue = ''; // Chrome shows its own "Leave site?" dialog
+});
+window.addEventListener('popstate', () => {
+  if (!navGuard) return;
+  if (!session) { navGuard = false; document.documentElement.classList.remove('nav-guard'); return; }
+  const now = performance.now();
+  if (now - backArmedAt < 2000) {
+    backArmedAt = 0;
+    history.pushState({ chiakiStream: true }, ''); // stays guarded if "Cancel" is picked
+    session.stop(); // the guard comes off when the stream really ends
+    return;
+  }
+  backArmedAt = now;
+  history.pushState({ chiakiStream: true }, '');
+  toast('Press Back again to end the stream', 2000);
+});
+// mouse side buttons (back/forward) would otherwise navigate before popstate
+for (const ev of ['mousedown', 'mouseup', 'auxclick']) {
+  window.addEventListener(ev, (e) => { if (navGuard && (e.button === 3 || e.button === 4)) e.preventDefault(); }, true);
 }
 
 // ------------------------------------------------------------------ microphone (chiaki-ng: mute button / Start Mic Unmuted)

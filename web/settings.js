@@ -70,6 +70,7 @@ export const DEFAULTS = {
   rumble: 'normal',               // off | veryweak | weak | normal | strong | verystrong
   gyroInverted: false,
   onControllerLost: 'pause',      // pause (tap PS: PS5 menu) | release (just let go of every button)
+  navProtection: true,            // while streaming: confirm refresh/close, double Back to end the stream
   dualsenseHaptics: 'audio',      // audio (USB haptics, like chiaki-ng) | rumble
   hapticIntensity: 100,           // % (chiaki-ng "True Haptics Intensity" / haptic_override)
   touchControls: 'auto',
@@ -181,6 +182,7 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
       row('Audio/Video:', select(s, 'audioVideo', [['both', 'Audio and Video Enabled'], ['no-audio', 'Audio Disabled'], ['no-video', 'Video Disabled'], ['neither', 'Audio and Video Disabled']])),
       row('Streamer Mode (Hides Info)', check(s, 'streamerMode', hooks.refreshHome), 'Hides console names, IPs and MAC addresses'),
       row('Stream Menu Shortcut Enabled', check(s, 'menuShortcut')),
+      row('Accidental Navigation Protection', check(s, 'navProtection'), 'While streaming: refresh or closing the tab asks first; Back needs a second press and ends the stream instead of leaving the page'),
       row('Stream Menu Combo:', h('span', { class: 'row gap wrap' }, [0, 1, 2, 3].map((i) => {
         const el = h('select', { onchange: () => { s.menuComboButtons[i] = +el.value; saveSettings(s); } },
           COMBO_BUTTONS.map((t, v) => h('option', { value: v }, t)));
