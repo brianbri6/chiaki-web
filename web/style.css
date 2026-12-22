@@ -148,3 +148,5 @@ code { font-family: ui-monospace, monospace; font-size: .85rem; }
 
 #battery-label { margin-left: -.15rem; color: var(--muted); font-size: .8rem; white-space: nowrap; }
 #battery-label.low { color: var(--error); font-weight: 600; }
+
+.hid-log { max-height: 14rem; overflow: auto; background: rgba(0,0,0,.35); padding: .5rem; border-radius: 6px; white-space: pre-wrap; }

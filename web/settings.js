@@ -290,6 +290,7 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
       row('Test rumble', h('button', { onclick: () => hooks.testRumble() }, 'Vibrate 0.6 s'), 'Checks whether this browser can vibrate your controller'),
       row('Rumble Haptics:', select(s, 'rumble', [['off', 'Off'], ['veryweak', 'Very weak'], ['weak', 'Weak'], ['normal', 'Normal'], ['strong', 'Strong'], ['verystrong', 'Very Strong']])),
       row('Invert Gyro', check(s, 'gyroInverted'), 'Flip motion controls (DualSense over WebHID)'),
+      hooks.hidLog(),
       row('When Controller Disconnects:', select(s, 'onControllerLost', [['pause', 'Pause (open PS5 menu)'], ['release', 'Release all buttons only']]), 'Mid-stream: unplugged, asleep, battery or Bluetooth drop'),
     ],
     Config: () => hooks.configTab(h),

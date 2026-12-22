@@ -35,6 +35,14 @@ function crc32(bytes) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
+// Small event log (Settings -> Controllers -> DualSense log) to see where WebHID gets stuck
+export const hidEvents = [];
+export function hidLog(msg) {
+  const t = new Date().toTimeString().slice(0, 8);
+  hidEvents.push(`${t} ${msg}`);
+  if (hidEvents.length > 40) hidEvents.shift();
+}
+
 export class DualSenseHID {
   constructor({ onState, onMotion, onDisconnect, onMuteButton }) {
     this.onState = onState;
@@ -69,6 +77,15 @@ export class DualSenseHID {
     return devs.find((d) => d.vendorId === SONY && DS_PIDS.includes(d.productId)) || null;
   }
 
+  // Full reset: revoke this site's WebHID permission for every DualSense, which
+  // makes Chrome drop whatever it still holds, then ask again (needs a click).
+  static async resetAndRequest() {
+    const devs = (await navigator.hid.getDevices()).filter((d) => DualSenseHID.isDualSense(d));
+    hidLog(`reset: forgetting ${devs.length} device(s)`);
+    await Promise.all(devs.map((d) => Promise.race([d.forget?.() ?? d.close(), new Promise((r) => setTimeout(r, 1500))]).catch(() => {})));
+    return DualSenseHID.request();
+  }
+
   static async request() {
     const [dev] = await navigator.hid.requestDevice({
       filters: DS_PIDS.map((productId) => ({ vendorId: SONY, productId })),
@@ -84,7 +101,7 @@ export class DualSenseHID {
     // can leave open() hanging forever; bound it so the app never waits on it.
     if (!device.opened) {
       const ok = await Promise.race([device.open().then(() => true), new Promise((r) => setTimeout(() => r(false), 3000))]);
-      if (!ok) { this.device = null; throw new Error('the controller isn’t answering (Chrome may still be holding it). Unplug it, wait 2 seconds and plug it back in'); }
+      if (!ok) { this.device = null; hidLog('open() hung > 3 s'); throw new Error('the controller isn’t answering (Chrome may still be holding it). Unplug it, wait 2 seconds and plug it back in'); }
     }
     // Bluetooth exposes a 0x31 input report; USB uses 0x01 with 63 data bytes.
     this.bluetooth = device.collections.some((c) => (c.inputReports || []).some((r) => r.reportId === 0x31));
@@ -109,6 +126,17 @@ export class DualSenseHID {
     return this;
   }
 
+  // resolves true once input reports flow, false after ms
+  waitForReports(ms) {
+    const t0 = performance.now();
+    return new Promise((res) => {
+      const iv = setInterval(() => {
+        if (this.lastReport > t0 - 50) { clearInterval(iv); res(true); }
+        else if (!this.device || performance.now() - t0 > ms) { clearInterval(iv); res(false); }
+      }, 50);
+    });
+  }
+
   // reports arriving right now? (if not, the app falls back to the Gamepad API)
   get fresh() { return !!this.device && performance.now() - this.lastReport < 400; }
 
@@ -118,6 +146,7 @@ export class DualSenseHID {
     if (!this.device) return;
     const dev = this.device;
     console.warn('DualSense lost:', reason);
+    hidLog(`lost: ${reason}`);
     this.dead = true;
     this.detach();
     try { dev.close().catch(() => {}); } catch {}

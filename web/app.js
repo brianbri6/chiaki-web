@@ -1,4 +1,4 @@
-import { DualSenseHID, BTN } from './dualsense.js';
+import { DualSenseHID, BTN, hidEvents, hidLog } from './dualsense.js';
 import { loadSettings, importSettings, renderSettings, QUALITY_LADDER, ACTIONS, comboMask, h } from './settings.js';
 import { TouchControls, isTouchDevice } from './touch-controls.js';
 import { DualSenseHapticsAudio } from './dualsense-haptics.js';
@@ -328,7 +328,15 @@ async function openSettings(tab) {
       refreshHome: () => {},
       applyVideoLayout,
       afterRender: () => { updateControllerLabel(); showVersion(); },
-      hidButton: () => h('button', { hidden: !DualSenseHID.supported(), onclick: connectHid }, 'Connect DualSense (USB / Bluetooth)'),
+      hidButton: () => h('span', { class: 'row gap' },
+        h('button', { hidden: !DualSenseHID.supported(), onclick: connectHid }, 'Connect DualSense (USB / Bluetooth)'),
+        h('button', { hidden: !DualSenseHID.supported(), onclick: resetHid, title: 'Makes Chrome let go of a stuck DualSense, then asks for it again' }, 'Reset DualSense')),
+      hidLog: () => {
+        const pre = h('pre', { class: 'hid-log small' }, hidEvents.join('\n') || '(nothing yet)');
+        const iv = setInterval(() => { if (!pre.isConnected) return clearInterval(iv); pre.textContent = (hidEvents.join('\n') || '(nothing yet)') + (input.hid?.device ? `\nnow: opened=${input.hid.device.opened}, reports ${input.hid.fresh ? 'flowing' : 'silent'}` : '\nnow: not attached'); }, 1000);
+        return h('details', {}, h('summary', {}, 'DualSense log'), pre,
+          h('button', { onclick: () => navigator.clipboard?.writeText(pre.textContent).then(() => toast('Copied')) }, 'Copy log'));
+      },
       testRumble,
       controllerChoices: () => {
         const list = [['auto', 'Auto (last used, DualSense first)']];
@@ -568,12 +576,15 @@ function updateControllerLabel() {
   }
   // a DualSense visible as a plain gamepad but not yet allowed for WebHID: offer the one-time tap
   const dsSeen = pads.some((g) => padKey(g) === 'dualsense');
+  // attached but silent (or a device that hung): offer the reset instead
+  const stuck = DualSenseHID.supported() && dsSeen && !input.hid?.fresh && (!!input.hid?.device || hidTrouble);
   const offer = DualSenseHID.supported() && !input.hid?.device;
   for (const id of ['hid-btn', 'hid-btn-stream']) {
     const btn = $(id);
     if (!btn) continue;
-    btn.hidden = !offer || (id === 'hid-btn-stream' && !dsSeen);
-    btn.textContent = dsSeen ? 'DualSense detected: enable full support' : 'Connect DualSense (USB) for full support';
+    btn.hidden = !(offer || stuck) || (id === 'hid-btn-stream' && !dsSeen);
+    btn.textContent = stuck ? 'DualSense full support stuck: reset' : dsSeen ? 'DualSense detected: enable full support' : 'Connect DualSense (USB) for full support';
+    btn.dataset.reset = stuck ? '1' : '';
     btn.classList.toggle('primary', dsSeen);
   }
 }
@@ -582,7 +593,7 @@ window.addEventListener('gamepaddisconnected', updateControllerLabel);
 let labelKey = '';
 setInterval(() => {
   const c = pickController();
-  const k = `${c?.key}|${c?.kind}|${connectedPads().length}|${!!input.hid?.device}`;
+  const k = `${c?.key}|${c?.kind}|${connectedPads().length}|${!!input.hid?.device}|${!!input.hid?.fresh}|${hidTrouble}`;
   if (k !== labelKey) { labelKey = k; ctl.active = c; updateControllerLabel(); }
 }, 500);
 
@@ -590,6 +601,7 @@ let hidAttaching = null;
 // HIDDevice objects that hung on open(): never touch them again (each retry
 // on a wedged device makes it worse); a re-plug gives a fresh object.
 const hidStuck = new WeakSet();
+let hidTrouble = false; // last WebHID connection went silent or hung: the button resets instead
 let reattachTimer = null;
 function scheduleHidReattach() {
   clearTimeout(reattachTimer);
@@ -631,7 +643,7 @@ window.addEventListener('gamepaddisconnected', (e) => {
 window.addEventListener('pagehide', () => input.hid?.release());
 document.addEventListener('freeze', () => input.hid?.release());
 async function attachHid(device, { quiet = false } = {}) {
-  if (input.hid?.device === device) return;
+  if (input.hid?.device === device && input.hid.fresh) return;
   if (hidAttaching) return hidAttaching;
   hidAttaching = (async () => {
     if (input.hid) { await input.hid.close().catch(() => {}); input.hid = null; }
@@ -645,11 +657,22 @@ async function attachHid(device, { quiet = false } = {}) {
         // still visible as a plain gamepad? then input carries on, nothing was lost
         if (!connectedPads().some((g) => padKey(g) === 'dualsense')) controllerLost('DualSense');
         else toast('DualSense full support stopped responding; using basic gamepad input');
-        if (reason !== 'unplugged') scheduleHidReattach();
+        if (reason !== 'unplugged') { hidTrouble = true; scheduleHidReattach(); }
+        updateControllerLabel();
       },
     });
-    if (hidStuck.has(device)) throw new Error('the controller is still held from its last connection. Unplug it, wait 2 seconds and plug it back in');
-    await ds.open(device).catch((e) => { hidStuck.add(device); throw e; });
+    if (hidStuck.has(device)) throw new Error('the controller is still held from its last connection. Use “Reset DualSense”, or unplug it, wait 2 seconds and plug it back in');
+    hidLog(`attach: ${device.productName || 'DualSense'}, opened=${device.opened}`);
+    // Open, then make sure input reports actually flow. Right after a re-plug or
+    // wake the controller can open fine but stay silent; close and reopen it.
+    for (let attempt = 1; ; attempt++) {
+      await ds.open(device).catch((e) => { hidStuck.add(device); throw e; });
+      if (await ds.waitForReports(1500)) { hidLog(`reports flowing (attempt ${attempt})`); hidTrouble = false; break; }
+      hidLog(`no reports after open (attempt ${attempt})`);
+      if (attempt >= 3) { hidTrouble = true; break; } // keep it attached; the Gamepad API covers input meanwhile
+      await ds.close();
+      await new Promise((r) => setTimeout(r, 800));
+    }
     input.hid = ds;
     ctl.lastActive.set('dualsense', performance.now());
     updateControllerLabel();
@@ -657,17 +680,32 @@ async function attachHid(device, { quiet = false } = {}) {
     toast(quiet ? `${ds.name} connected` : `${ds.name} connected: touchpad, motion, haptics and adaptive triggers on`);
     // if no input report arrives, the Gamepad API keeps it usable; say so once
     setTimeout(() => { if (input.hid === ds && !ds.fresh) toast('DualSense connected, but its WebHID reports aren’t arriving (another app may be holding it). Using basic gamepad input meanwhile.', 9000); }, 2000);
-  })().catch((e) => toast('Could not open the DualSense: ' + e.message, 7000)).finally(() => { hidAttaching = null; });
+  })().catch((e) => { hidTrouble = true; hidLog(`attach failed: ${e.message}`); toast('Could not open the DualSense: ' + e.message, 7000); updateControllerLabel(); }).finally(() => { hidAttaching = null; });
   return hidAttaching;
 }
 async function connectHid() {
   try { const dev = await DualSenseHID.request(); if (dev) await attachHid(dev); }
   catch (e) { toast('Could not open controller: ' + e.message); }
 }
-$('hid-btn').addEventListener('click', connectHid);
-$('hid-btn-stream')?.addEventListener('click', connectHid);
+for (const id of ['hid-btn', 'hid-btn-stream']) $(id)?.addEventListener('click', (e) => (e.currentTarget.dataset.reset ? resetHid() : connectHid()));
 // Auto-detect: a DualSense this site was allowed before attaches by itself when plugged in
-navigator.hid?.addEventListener('connect', (e) => { if (DualSenseHID.isDualSense(e.device) && !input.hid?.device) attachHid(e.device, { quiet: true }); });
+navigator.hid?.addEventListener('connect', (e) => {
+  if (!DualSenseHID.isDualSense(e.device)) return;
+  hidLog('Chrome: DualSense plugged in');
+  // give the controller a moment to finish starting before opening it
+  setTimeout(() => { if (!input.hid?.fresh) attachHid(e.device, { quiet: true }); }, 600);
+});
+navigator.hid?.addEventListener('disconnect', (e) => { if (DualSenseHID.isDualSense(e.device)) hidLog('Chrome: DualSense unplugged'); });
+async function resetHid() {
+  clearTimeout(reattachTimer);
+  try {
+    await hidAttaching?.catch?.(() => {});
+    if (input.hid) { const old = input.hid; input.hid = null; old.release(); }
+    const dev = await DualSenseHID.resetAndRequest();
+    if (dev) await attachHid(dev);
+  } catch (e) { toast('Could not reset the DualSense: ' + e.message, 7000); }
+  updateControllerLabel();
+}
 
 const BTN_OF = {
   cross: BTN.CROSS, moon: BTN.MOON, box: BTN.BOX, pyramid: BTN.PYRAMID, up: BTN.UP, down: BTN.DOWN, left: BTN.LEFT, right: BTN.RIGHT,
