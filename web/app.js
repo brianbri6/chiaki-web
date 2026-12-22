@@ -558,7 +558,7 @@ function updateControllerLabel() {
   const pads = connectedPads();
   const c = ctl.active || pickController();
   let txt = s.keyboardAsController ? 'No controller · keyboard works' : 'No controller';
-  if (c?.kind === 'hid') txt = `${input.hid.name} · connected`;
+  if (c?.kind === 'hid' && input.hid) txt = `${input.hid.name} · connected`;
   else if (c?.kind === 'gp') txt = `${padName(c.gp)} · buttons & sticks${input.hid?.device && c.key === 'dualsense' ? ' (WebHID not responding)' : ''}`;
   const others = pads.length + (input.hid?.device && !pads.some((g) => padKey(g) === 'dualsense') ? 1 : 0) - (c ? 1 : 0);
   if (c && others > 0) txt += ` · +${others} more`;
@@ -587,6 +587,49 @@ setInterval(() => {
 }, 500);
 
 let hidAttaching = null;
+// HIDDevice objects that hung on open(): never touch them again (each retry
+// on a wedged device makes it worse); a re-plug gives a fresh object.
+const hidStuck = new WeakSet();
+let reattachTimer = null;
+function scheduleHidReattach() {
+  clearTimeout(reattachTimer);
+  let tries = 0;
+  const tick = async () => {
+    if (input.hid?.device || tries++ > 10) return;
+    const d = await DualSenseHID.findGranted().catch(() => null);
+    if (d && !hidStuck.has(d)) await attachHid(d, { quiet: true });
+    if (!input.hid?.device) reattachTimer = setTimeout(tick, 3000);
+  };
+  reattachTimer = setTimeout(tick, 3000);
+}
+
+// The controller in use went away mid-stream (unplugged, sleep, battery, BT drop).
+// Remote Play has a single virtual controller and no "disconnected" message, so:
+// release every button at once, then (by default) tap PS so the PS5 menu opens,
+// which pauses most games, the same thing a PS5 does when its pad drops.
+let lostAt = 0;
+function controllerLost(name) {
+  input.virtual = 0;
+  sendPad(); // whatever is left (another pad, keyboard) or neutral: nothing stays held
+  if (!session || performance.now() - lostAt < 3000) return;
+  lostAt = performance.now();
+  const pause = s.onControllerLost !== 'release';
+  if (pause) {
+    input.virtual |= BTN.PS; sendPad();
+    setTimeout(() => { input.virtual &= ~BTN.PS; sendPad(); }, 150);
+  }
+  notice(pause ? 'Opened the PS5 menu to pause the game. Reconnect it to carry on.' : 'All buttons released. Reconnect it to carry on.', 8000, true, `${name} disconnected`);
+}
+window.addEventListener('gamepaddisconnected', (e) => {
+  const key = padKey(e.gamepad);
+  if (ctl.active?.key !== key) return;
+  if (key === 'dualsense' && input.hid?.fresh) return; // WebHID still delivering
+  controllerLost(key === 'dualsense' ? 'DualSense' : padName(e.gamepad));
+});
+// Page going away or the computer going to sleep: let go of the DualSense so
+// Chrome doesn't keep it claimed after a refresh.
+window.addEventListener('pagehide', () => input.hid?.release());
+document.addEventListener('freeze', () => input.hid?.release());
 async function attachHid(device, { quiet = false } = {}) {
   if (input.hid?.device === device) return;
   if (hidAttaching) return hidAttaching;
@@ -596,9 +639,17 @@ async function attachHid(device, { quiet = false } = {}) {
       onState: (st) => { input.pad = st; noteHidActivity(st); sendPad(); },
       onMotion: (g, a) => { if (ctl.active?.kind === 'hid') session?.sendMotion(s.gyroInverted ? g.map((x) => -x) : g, a); },
       onMuteButton: () => { if (session) toggleMic(); },
-      onDisconnect: () => { if (input.hid === ds) input.hid = null; haptics.close(); updateControllerLabel(); updateTouchControls(); toast('DualSense disconnected'); },
+      onDisconnect: (reason) => {
+        if (input.hid !== ds) return;
+        input.hid = null; ctl.active = pickController(); haptics.close(); updateControllerLabel(); updateTouchControls();
+        // still visible as a plain gamepad? then input carries on, nothing was lost
+        if (!connectedPads().some((g) => padKey(g) === 'dualsense')) controllerLost('DualSense');
+        else toast('DualSense full support stopped responding; using basic gamepad input');
+        if (reason !== 'unplugged') scheduleHidReattach();
+      },
     });
-    await ds.open(device);
+    if (hidStuck.has(device)) throw new Error('the controller is still held from its last connection. Unplug it, wait 2 seconds and plug it back in');
+    await ds.open(device).catch((e) => { hidStuck.add(device); throw e; });
     input.hid = ds;
     ctl.lastActive.set('dualsense', performance.now());
     updateControllerLabel();
@@ -1288,9 +1339,9 @@ function setStatus(text, { spinner = true } = {}) {
 }
 
 // Centred notice (used after a stream ends): tap or wait to dismiss
-function notice(text, ms = 5000, isError = true) {
+function notice(text, ms = 5000, isError = true, title = 'Disconnected') {
   const el = $('notice');
-  el.replaceChildren(...[h('b', {}, isError ? 'Disconnected' : text), isError ? h('span', {}, text) : null].filter(Boolean));
+  el.replaceChildren(...[h('b', {}, isError ? title : text), isError ? h('span', {}, text) : null].filter(Boolean));
   el.classList.toggle('ok', !isError);
   el.hidden = false;
   clearTimeout(notice.t);

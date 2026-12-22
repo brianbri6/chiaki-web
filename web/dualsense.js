@@ -79,15 +79,27 @@ export class DualSenseHID {
   async open(device) {
     this.device = device;
     this.lastReport = 0;
-    if (!device.opened) await device.open();
+    this.dead = false;
+    // A controller Chrome still holds from a lost connection (USB unplug, sleep)
+    // can leave open() hanging forever; bound it so the app never waits on it.
+    if (!device.opened) {
+      const ok = await Promise.race([device.open().then(() => true), new Promise((r) => setTimeout(() => r(false), 3000))]);
+      if (!ok) { this.device = null; throw new Error('the controller isn’t answering (Chrome may still be holding it). Unplug it, wait 2 seconds and plug it back in'); }
+    }
     // Bluetooth exposes a 0x31 input report; USB uses 0x01 with 63 data bytes.
     this.bluetooth = device.collections.some((c) => (c.inputReports || []).some((r) => r.reportId === 0x31));
     // Listen before anything else, so controls work immediately even if a
     // feature-report read below is slow; calibration/firmware fill in after.
     this.onReport = (e) => this.handleInput(e);
     device.addEventListener('inputreport', this.onReport);
-    this.onHidDisconnect = (e) => { if (e.device === this.device) { this.detach(); this.onDisconnect?.(); } };
+    this.onHidDisconnect = (e) => { if (e.device === this.device) this.lost('unplugged'); };
     navigator.hid.addEventListener('disconnect', this.onHidDisconnect);
+    // Watchdog: a DualSense sends input reports continuously (USB ~250/s, BT
+    // ~100/s). Silence after reports were flowing means the link is gone
+    // (sleep, cable, Bluetooth drop) even if Chrome hasn't said so: let go.
+    this.watchdog = setInterval(() => {
+      if (this.device && this.lastReport && performance.now() - this.lastReport > 2000) this.lost('no reports');
+    }, 500);
     const withTimeout = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
     // both reads at once, bounded: a controller that doesn't answer must not hold up the connection
     await Promise.all([withTimeout(this.loadCalibration(), 1000), withTimeout(this.loadFirmware(), 1000)]);
@@ -100,7 +112,21 @@ export class DualSenseHID {
   // reports arriving right now? (if not, the app falls back to the Gamepad API)
   get fresh() { return !!this.device && performance.now() - this.lastReport < 400; }
 
+  // The connection is gone or stuck: drop everything at once without waiting
+  // on the device (a hung close() / sendReport must not hold the page).
+  lost(reason) {
+    if (!this.device) return;
+    const dev = this.device;
+    console.warn('DualSense lost:', reason);
+    this.dead = true;
+    this.detach();
+    try { dev.close().catch(() => {}); } catch {}
+    this.onDisconnect?.(reason);
+  }
+
   detach() {
+    clearInterval(this.watchdog); this.watchdog = null;
+    clearTimeout(this.sendTimer); this.sendTimer = null;
     try { this.device?.removeEventListener('inputreport', this.onReport); } catch {}
     try { navigator.hid.removeEventListener('disconnect', this.onHidDisconnect); } catch {}
     this.device = null;
@@ -300,8 +326,14 @@ export class DualSenseHID {
   }
 
   async flush() {
-    if (!this.device) return;
+    if (!this.device || this.dead) return;
+    // One output report in flight at a time. Queuing writes to a controller
+    // that stopped answering piles up inside Chrome's HID service and can
+    // wedge the device until Chrome restarts, so never stack them.
+    if (this.writing) { this.queueOutput(); return; }
+    this.writing = true;
     const common = this.buildCommon();
+    const stuck = setTimeout(() => this.lost('output stuck'), 1000);
     try {
       if (!this.bluetooth) {
         await this.device.sendReport(0x02, common);
@@ -316,13 +348,29 @@ export class DualSenseHID {
       }
     } catch (e) {
       console.warn('DualSense output failed', e);
+      if (/disconnected|not opened|NotFoundError|NetworkError/i.test(`${e?.name} ${e?.message}`)) this.lost('output failed');
+    } finally {
+      clearTimeout(stuck);
+      this.writing = false;
     }
   }
 
   async close() {
-    try { this.resetEffects(); await this.flush(); } catch {}
     const dev = this.device;
+    if (!dev) return;
+    const bounded = (p) => Promise.race([p, new Promise((r) => setTimeout(r, 500))]);
+    try { this.resetEffects(); clearTimeout(this.sendTimer); this.sendTimer = null; await bounded(this.flush()); } catch {}
     this.detach();
-    try { await dev?.close(); } catch {}
+    try { await bounded(dev.close()); } catch {}
+  }
+
+  // Page going away (refresh, tab close, sleep): release the device right now so
+  // Chrome doesn't keep it claimed. Synchronous start, nothing awaited.
+  release() {
+    const dev = this.device;
+    if (!dev) return;
+    this.dead = true;
+    this.detach();
+    try { dev.close().catch(() => {}); } catch {}
   }
 }
