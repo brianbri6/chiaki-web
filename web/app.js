@@ -1222,7 +1222,8 @@ class StreamSession {
     const st = this.stats;
     $('stats').textContent = `${st.frames} fps · ${((st.bytes * 8) / 1e6).toFixed(1)} Mbps · RTT ${st.rtt.toFixed(0)} ms`
       + (st.dropped ? ` · ${st.dropped} skipped` : '') + ` · ${this.profile.res}p${this.profile.fps} ${this.codec.toUpperCase()}`
-      + ` · ${this.profile.which === 'remote' ? 'Remote' : 'Local'}`;
+      + ` · ${this.profile.which === 'remote' ? 'Remote' : 'Local'}`
+      + (input.hid?.device && input.hid.batteryText ? ` · DualSense ${input.hid.batteryText}` : '');
     st.frames = 0; st.bytes = 0;
   }
 

@@ -106,6 +106,15 @@ export class DualSenseHID {
     this.device = null;
   }
 
+  // e.g. "🔋 75%", "🔌 45% charging", "🔋 full"
+  get batteryText() {
+    const b = this.battery;
+    if (!b) return '';
+    if (b.state === 'full') return '🔌 100% full';
+    if (b.pct === null) return `🔋 ${b.state}`;
+    return b.state === 'charging' ? `🔌 ${b.pct}% charging` : `🔋 ${b.pct}%`;
+  }
+
   get firmwareText() { return this.firmware ? `${this.firmware >> 8}.${(this.firmware & 0xff).toString(16).padStart(2, '0')}` : 'unknown'; }
 
   get name() {
@@ -198,6 +207,13 @@ export class DualSenseHID {
       const y = (u8(t + 2) >> 4) | (u8(t + 3) << 4);
       return { active, x: Math.min(x, 1919), y: Math.min(y, 1079) };
     });
+
+    // Battery: status byte at 52 (hid-playstation: DS_STATUS_BATTERY_CAPACITY 0x0f,
+    // DS_STATUS_CHARGING 0xf0): level 0-10 in steps of 10 %
+    const st = u8(52), level = st & 0x0f, charging = st >> 4;
+    this.battery = charging === 0x2 ? { pct: 100, state: 'full' }
+      : charging === 0x0 || charging === 0x1 ? { pct: Math.min(level * 10 + 5, 100), state: charging ? 'charging' : 'discharging' }
+      : { pct: null, state: charging === 0xa || charging === 0xb ? 'not charging' : 'error' };
 
     this.onState?.({
       buttons, l2: u8(4), r2: u8(5),
