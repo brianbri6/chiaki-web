@@ -145,3 +145,6 @@ code { font-family: ui-monospace, monospace; font-size: .85rem; }
 #ps-btn.held { background: var(--accent); border-color: var(--accent); }
 
 #mic-btn.on { background: var(--accent); border-color: var(--accent); }
+
+#battery-label { color: var(--text); font-size: .8rem; white-space: nowrap; }
+#battery-label.low { color: var(--error); font-weight: 600; }

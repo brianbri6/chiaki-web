@@ -1305,6 +1305,15 @@ function batteryStat() {
   return '';
 }
 
+// Stream menu: DualSense battery next to the controller name
+setInterval(() => {
+  const el = $('battery-label');
+  const txt = batteryStat().replace(/^ · /, '');
+  el.hidden = !txt || !session;
+  el.textContent = txt;
+  el.classList.toggle('low', !!input.hid?.battery && input.hid.battery.state === 'discharging' && input.hid.battery.pct !== null && input.hid.battery.pct <= 15);
+}, 1000);
+
 async function startStream(consoleId) {
   if (!('VideoDecoder' in window)) { toast('This browser has no WebCodecs. Use Chrome, Edge, or the Quest browser over HTTPS.', 8000); return; }
   if (session) return;
