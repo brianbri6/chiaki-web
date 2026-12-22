@@ -755,9 +755,27 @@ async function attachHid(device, { quiet = false } = {}) {
   })().catch((e) => { hidTrouble = true; hidLog(`attach failed: ${e.message}`); toast('Could not open the DualSense: ' + e.message, 7000); updateControllerLabel(); }).finally(() => { hidAttaching = null; });
   return hidAttaching;
 }
+// Chrome only shows its device picker during the click itself, so
+// requestDevice() must be the first thing the click does: no await before it.
 async function connectHid() {
-  try { const dev = await DualSenseHID.request(); if (dev) await attachHid(dev); }
-  catch (e) { toast('Could not open controller: ' + e.message); }
+  let pick;
+  try { pick = DualSenseHID.request(); hidLog('picker: opened'); }
+  catch (e) { hidLog(`picker: refused: ${e.message}`); toast('Chrome refused to open the controller picker: ' + e.message, 8000); return; }
+  await useChosenHid(pick);
+}
+async function useChosenHid(pick) {
+  let dev;
+  try { dev = await pick; }
+  catch (e) {
+    hidLog(`picker: ${e.name}: ${e.message}`);
+    if (e.name !== 'NotFoundError') toast('Could not open the controller picker: ' + e.message, 8000);
+    return;
+  }
+  if (!dev) { hidLog('picker: nothing chosen'); return; }
+  hidLog(`picker: chose ${dev.productName || 'DualSense'}`);
+  clearTimeout(reattachTimer);
+  await hidAttaching?.catch?.(() => {}); // a background attach must not swallow this one
+  await attachHid(dev);
 }
 for (const id of ['hid-btn', 'hid-btn-stream']) $(id)?.addEventListener('click', (e) => (e.currentTarget.dataset.reset ? resetHid() : connectHid()));
 // Auto-detect: a DualSense this site was allowed before attaches by itself when plugged in
@@ -770,12 +788,18 @@ navigator.hid?.addEventListener('connect', (e) => {
 navigator.hid?.addEventListener('disconnect', (e) => { if (DualSenseHID.isDualSense(e.device)) hidLog('Chrome: DualSense unplugged'); });
 async function resetHid() {
   clearTimeout(reattachTimer);
-  try {
-    await hidAttaching?.catch?.(() => {});
-    if (input.hid) { const old = input.hid; input.hid = null; old.release(); }
-    const dev = await DualSenseHID.resetAndRequest();
-    if (dev) await attachHid(dev);
-  } catch (e) { toast('Could not reset the DualSense: ' + e.message, 7000); }
+  // picker first (it must open inside the click); the reset runs alongside it
+  let pick;
+  try { pick = DualSenseHID.request(); hidLog('picker: opened (reset)'); }
+  catch (e) { hidLog(`picker: refused: ${e.message}`); toast('Chrome refused to open the controller picker: ' + e.message, 8000); return; }
+  if (input.hid) { const old = input.hid; input.hid = null; old.release(); }
+  // forget every DualSense entry so Chrome lets go of whatever it still holds
+  navigator.hid.getDevices().then((devs) => {
+    const ds = devs.filter((d) => DualSenseHID.isDualSense(d));
+    hidLog(`reset: forgetting ${ds.length} device(s)`);
+    for (const d of ds) (d.forget?.() ?? d.close()).catch(() => {});
+  }).catch(() => {});
+  await useChosenHid(pick);
   updateControllerLabel();
 }
 
