@@ -40,8 +40,14 @@ async function apiFetch(path, opts, init) {
     init.body = JSON.stringify(opts.json);
     delete init.json;
   }
-  const r = await fetch(path, init);
-  if (r.status === 401 && !path.startsWith('/api/login')) { show('login-view'); throw new Error('login required'); }
+  let r;
+  try { r = await fetch(path, init); }
+  catch { return { ok: false, offline: true, error: 'Can’t reach the chiaki-web server' }; }
+  if (r.status === 401 && !path.startsWith('/api/login')) {
+    // mid-stream the stream view stays up: the session decides what to do
+    if (!session) show('login-view');
+    const e = new Error('login required'); e.loginRequired = true; throw e;
+  }
   return r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
 }
 
@@ -155,8 +161,10 @@ document.addEventListener('click', (e) => {
 // The server classifies each request by its source address (LAN vs VPN).
 // Re-check when the browser says the connection changed, when the page comes
 // back to the foreground, and every 5 s as a backstop.
+let signedOut = false;
 async function refreshNetwork() {
-  const r = await api('/api/network', { quiet: true }).catch(() => null);
+  const r = await api('/api/network', { quiet: true }).catch((e) => { if (e.loginRequired) signedOut = true; return null; });
+  if (r?.ok) signedOut = false;
   if (!r?.ok || r.network === state.network) return !!r?.ok;
   const was = state.network;
   state.network = r.network;
@@ -1055,12 +1063,18 @@ class StreamSession {
     audioOut.reset();
     const t0 = performance.now();
     let ok = false;
+    // keep the stream menu up while reconnecting: Disconnect stops the retries,
+    // and the fullscreen button is right there
+    $('toolbar').classList.add('pinned', 'visible');
     for (let attempt = 0; !this.tornDown && performance.now() - t0 < 60000; attempt++) {
       setStatus(attempt ? 'Connection lost, reconnecting…' : 'Connection lost, waiting for the network…');
       await new Promise((r) => setTimeout(r, attempt ? Math.min(4000, 1000 + attempt * 750) : 800));
       if (this.tornDown) return;
       // which network are we on now? (also confirms the server is reachable)
-      if (!(await refreshNetwork())) continue;
+      if (!(await refreshNetwork())) {
+        if (signedOut) { this.recovering = false; this.quitReason = 'Signed out of chiaki-web. Sign in again to reconnect'; this.quitError = true; this.end(); show('login-view'); return; }
+        continue;
+      }
       if (s.useProfile === 'auto') sessionOverride = null; // new network: its own profile
       const profile = activeProfile();
       if (profile.which !== this.profile.which || profile.bitrate !== this.profile.bitrate) {
@@ -1072,6 +1086,7 @@ class StreamSession {
       await this.closeConn(this.conn);
     }
     this.recovering = false;
+    if (!this.menuPinnedByUser) $('toolbar').classList.remove('pinned');
     if (this.tornDown) return;
     if (!ok) { this.quitReason = 'Connection lost and couldn’t reconnect within a minute'; this.quitError = true; this.end(); return; }
     setStatus(null);
@@ -1347,6 +1362,12 @@ class StreamSession {
 
   // ---- user disconnect
   async stop() {
+    if (this.recovering) {
+      this.closedByUser = true;
+      this.quitReason = 'Stopped reconnecting';
+      this.end();
+      return;
+    }
     let action = s.actionOnDisconnect;
     if (action === 'ask') {
       action = await confirmDialog('Disconnect from the PS5. Put it in rest mode too?', [['Cancel', 'cancel'], ['Just disconnect', 'nothing'], ['Rest mode', 'sleep', true]]);
@@ -1600,7 +1621,7 @@ function toggleFullscreen(force) {
   else if (!document.fullscreenElement) $('stream-view').requestFullscreen({ navigationUI: 'hide' })
     .then(() => screen.orientation?.lock?.('landscape').catch(() => {})).catch(() => {});
 }
-function toggleMenu() { $('toolbar').classList.toggle('pinned'); pokeToolbar(); }
+function toggleMenu() { const on = $('toolbar').classList.toggle('pinned'); if (session) session.menuPinnedByUser = on; pokeToolbar(); }
 
 $('disconnect-btn').addEventListener('click', () => session?.stop());
 // On-screen PS button = the controller's PS button: down while pressed, up on release
