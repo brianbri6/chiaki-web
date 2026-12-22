@@ -72,7 +72,8 @@ export const DEFAULTS = {
   onControllerLost: 'pause',      // pause (tap PS: PS5 menu) | release (just let go of every button)
   navProtection: true,            // while streaming: confirm refresh/close, double Back to end the stream
   dualsenseHaptics: 'audio',      // audio (USB haptics, like chiaki-ng) | rumble
-  hapticIntensity: 100,           // % (chiaki-ng "True Haptics Intensity" / haptic_override)
+  hapticIntensity: 100,
+  hapticsDeviceName: '',          // audio output used for haptics ('' = find the DualSense automatically)           // % (chiaki-ng "True Haptics Intensity" / haptic_override)
   touchControls: 'auto',
   touchOpacity: 100,              // % for the full on-screen controller
   touchpadOnlyOpacity: 0,         // % for Touchpad Only (0 = invisible, still touchable)

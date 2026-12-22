@@ -1,5 +1,5 @@
 import { DualSenseHID, BTN, hidEvents, hidLog } from './dualsense.js';
-import { loadSettings, importSettings, renderSettings, QUALITY_LADDER, ACTIONS, comboMask, h } from './settings.js';
+import { loadSettings, importSettings, renderSettings, QUALITY_LADDER, ACTIONS, comboMask, h, saveSettings } from './settings.js';
 import { TouchControls, isTouchDevice } from './touch-controls.js';
 import { DualSenseHapticsAudio } from './dualsense-haptics.js';
 
@@ -364,7 +364,20 @@ async function openSettings(tab) {
           haptics.tone(chs, opts); upd();
           toast(`Playing on ${what}`, 2000);
         };
+        // which audio output is the DualSense: chosen automatically, or by hand
+        const pickEl = h('select', { onchange: async () => {
+          s.hapticsDeviceName = pickEl.value; saveSettings(s);
+          await haptics.close(); await ensureHaptics(true); upd();
+          toast(haptics.active ? `Haptics now use “${haptics.device.label}”` : 'Could not open that device', 4000);
+        } }, h('option', { value: '' }, 'Automatic (DualSense / Wireless Controller)'));
+        DualSenseHapticsAudio.outputs(true).then((outs) => {
+          for (const d of outs) pickEl.append(h('option', { value: d.label }, d.label));
+          pickEl.value = s.hapticsDeviceName || '';
+          hidLog(`audio outputs: ${outs.map((d) => d.label).join(' | ') || '(none visible)'}`);
+        }).catch(() => {});
         return h('details', {}, h('summary', {}, 'Haptics diagnostics'),
+          h('p', { class: 'row gap wrap' }, h('span', {}, 'Haptics audio device:'), pickEl),
+          h('p', { class: 'muted small' }, 'Must be the DualSense’s own output, often “Speakers (Wireless Controller)” or “… (DualSense Wireless Controller)”. If the tones come out of the PC speakers, pick the controller here.'),
           h('p', { class: 'muted small' }, 'Each button plays a tone on one part of the DualSense’s USB audio device. Tell which ones you feel or hear.'),
           h('div', { class: 'row gap wrap' },
             h('button', { onclick: () => play([0, 1], { freq: 440, level: 0.3 }, 'channels 1+2 (controller speaker: you should hear a beep)') }, 'Speaker beep (ch 1+2)'),
@@ -506,12 +519,12 @@ const hapticsWanted = () => s.dualsenseHaptics === 'audio' && !!input.hid?.devic
 async function ensureHaptics(ask = false) {
   if (!hapticsWanted()) { if (haptics.active) await haptics.close(); return false; }
   try {
-    const dev = await DualSenseHapticsAudio.findDevice(ask);
+    const dev = await DualSenseHapticsAudio.findDevice(ask, s.hapticsDeviceName);
     if (!dev) {
       if (ask) toast('DualSense audio device not found. Connect the controller by USB cable (Bluetooth has no haptics audio).', 7000);
       return false;
     }
-    if (!haptics.active || haptics.device?.deviceId !== dev.deviceId) await haptics.open(dev);
+    if (!haptics.active || haptics.device?.deviceId !== dev.deviceId) { await haptics.open(dev); hidLog(`haptics device: ${dev.label}`); }
     haptics.setGain(s.hapticIntensity / 100);
     return true;
   } catch (e) {

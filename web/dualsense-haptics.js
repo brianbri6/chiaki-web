@@ -18,27 +18,41 @@ export class DualSenseHapticsAudio {
     try { return (await navigator.permissions.query({ name: 'microphone' })).state; } catch { return 'prompt'; }
   }
 
-  // Returns the DualSense's audio output, or null. With ask=true, requests
-  // microphone permission if needed so device names become visible.
-  static async findDevice(ask = false) {
-    if (!DualSenseHapticsAudio.supported()) return null;
+  // Every audio output the browser can see (labels need mic permission).
+  static async outputs(ask = false) {
+    if (!DualSenseHapticsAudio.supported()) return [];
     let ds = await navigator.mediaDevices.enumerateDevices();
-    const labelsHidden = !ds.some((d) => d.label);
-    if (labelsHidden && ask) {
+    if (ask && !ds.some((d) => d.label)) {
       const st = await navigator.mediaDevices.getUserMedia({ audio: true });
       st.getTracks().forEach((t) => t.stop());
       ds = await navigator.mediaDevices.enumerateDevices();
     }
-    return ds.find((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications' && NEEDLE.test(d.label)) || null;
+    return ds.filter((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
+  }
+
+  // Returns the DualSense's audio output, or null. With ask=true, requests
+  // microphone permission if needed so device names become visible.
+  // preferred: a device label chosen by hand in Haptics diagnostics.
+  static async findDevice(ask = false, preferred = '') {
+    const outs = await DualSenseHapticsAudio.outputs(ask);
+    if (preferred) { const m = outs.find((d) => d.label === preferred); if (m) return m; }
+    // "Wireless Controller" alone also matches e.g. "Xbox Wireless Controller" headsets
+    const cands = outs.filter((d) => NEEDLE.test(d.label) && !/xbox|xinput/i.test(d.label));
+    return cands.find((d) => /DualSense/i.test(d.label)) || cands[0] || null;
   }
 
   get active() { return !!this.node; }
 
   async open(device) {
     await this.close();
-    const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    // route to the DualSense from the start (sinkId option, Chrome 110+), then
+    // confirm it really is routed there and not to the default speakers
+    let ctx;
+    try { ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive', sinkId: device.deviceId }); }
+    catch { ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' }); }
     try {
-      await ctx.setSinkId(device.deviceId);
+      if (ctx.sinkId !== device.deviceId) await ctx.setSinkId(device.deviceId);
+      if (ctx.sinkId !== device.deviceId) throw new Error(`the browser kept the audio on the default output instead of “${device.label}”`);
       const max = ctx.destination.maxChannelCount;
       if (max < 4) {
         throw new Error(`the DualSense audio device opened with ${max} channels; set it to 4 channels `
@@ -88,7 +102,7 @@ export class DualSenseHapticsAudio {
     if (!c) return `not open${this.lastError ? `: ${this.lastError}` : ''}`;
     const d = c.destination;
     return `${this.device?.label} · ${c.state} · ${c.sampleRate} Hz · device channels ${d.maxChannelCount}, using ${d.channelCount} (${d.channelInterpretation})`
-      + ` · latency ${Math.round((c.baseLatency || 0) * 1000)}+${Math.round((c.outputLatency || 0) * 1000)} ms · sink ${c.sinkId ? 'set' : 'DEFAULT (not the DualSense!)'}`;
+      + ` · latency ${Math.round((c.baseLatency || 0) * 1000)}+${Math.round((c.outputLatency || 0) * 1000)} ms · routed to ${c.sinkId === this.device?.deviceId ? 'the device above' : c.sinkId ? 'ANOTHER device' : 'the DEFAULT output (wrong)'}`;
   }
 
   setGain(g) { this.gain = g; this.node?.port.postMessage({ gain: g }); }
