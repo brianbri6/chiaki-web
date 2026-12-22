@@ -18,7 +18,7 @@
 //   out 4 HAPTICS raw DualSense haptics audio: stereo s16le @ 3000 Hz (only with --haptics-audio)
 //   in  1 PAD     see struct PadMsg
 //   in  2 MOTION  6 x float32: gyro xyz (rad/s), accel xyz (g)
-//   in  3 COMMAND JSON text: {"cmd":"idr"|"stop"|"home"|"sleep"|"pin"|"mic"|"haptics","pin":"1234","on":true}
+//   in  3 COMMAND JSON text: {"cmd":"idr"|"stop"|"home"|"sleep"|"pin"|"mic","pin":"1234","on":true}
 //   in  4 MIC     mono s16le @ 16 kHz from the browser; upsampled to 48 kHz stereo and Opus-encoded
 //                 here with chiaki's encoder, exactly as chiaki-ng desktop sends the microphone
 //
@@ -280,7 +280,7 @@ static volatile bool g_haptic_run = false;
 // --haptics-audio: the browser plays the haptics stream on a USB DualSense's
 // audio channels 3/4 (like chiaki-ng desktop), so forward it raw and don't
 // also convert it to rumble (chiaki-ng skips rumble haptics once haptics_output is open)
-static volatile bool g_haptics_audio = false; // also switched at runtime by {"cmd":"haptics","on":bool}
+static bool g_haptics_audio = false;
 
 static void haptics_frame_cb(uint8_t *buf, size_t buf_size, void *user)
 {
@@ -577,12 +577,6 @@ static void handle_command(const uint8_t *buf, size_t len)
 		chiaki_session_goto_bed(&g_session);
 	else if(strcmp(cmd, "mic") == 0)
 		mic_set(strstr(json, "\"on\":true") != NULL);
-	else if(strcmp(cmd, "haptics") == 0)
-	{
-		// the browser opened (or lost) the DualSense's haptics audio mid-stream
-		g_haptics_audio = strstr(json, "\"on\":true") != NULL;
-		fprintf(stderr, "haptics audio %s\n", g_haptics_audio ? "on" : "off (rumble)");
-	}
 	else if(strcmp(cmd, "pin") == 0 && json_str(json, "pin", pin, sizeof(pin)))
 		chiaki_session_set_login_pin(&g_session, (const uint8_t *)pin, strlen(pin));
 }

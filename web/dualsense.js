@@ -84,11 +84,20 @@ export class DualSenseHID {
     return devs.sort((a, b) => bt(a) - bt(b)); // USB first
   }
 
-  // not async: requestDevice() has to be called synchronously inside the click
-  static request() {
-    return navigator.hid.requestDevice({
+  // Full reset: revoke this site's WebHID permission for every DualSense, which
+  // makes Chrome drop whatever it still holds, then ask again (needs a click).
+  static async resetAndRequest() {
+    const devs = (await navigator.hid.getDevices()).filter((d) => DualSenseHID.isDualSense(d));
+    hidLog(`reset: forgetting ${devs.length} device(s)`);
+    await Promise.all(devs.map((d) => Promise.race([d.forget?.() ?? d.close(), new Promise((r) => setTimeout(r, 1500))]).catch(() => {})));
+    return DualSenseHID.request();
+  }
+
+  static async request() {
+    const [dev] = await navigator.hid.requestDevice({
       filters: DS_PIDS.map((productId) => ({ vendorId: SONY, productId })),
-    }).then(([dev]) => dev || null);
+    });
+    return dev || null;
   }
 
   async open(device) {

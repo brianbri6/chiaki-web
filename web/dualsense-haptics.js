@@ -18,41 +18,27 @@ export class DualSenseHapticsAudio {
     try { return (await navigator.permissions.query({ name: 'microphone' })).state; } catch { return 'prompt'; }
   }
 
-  // Every audio output the browser can see (labels need mic permission).
-  static async outputs(ask = false) {
-    if (!DualSenseHapticsAudio.supported()) return [];
+  // Returns the DualSense's audio output, or null. With ask=true, requests
+  // microphone permission if needed so device names become visible.
+  static async findDevice(ask = false) {
+    if (!DualSenseHapticsAudio.supported()) return null;
     let ds = await navigator.mediaDevices.enumerateDevices();
-    if (ask && !ds.some((d) => d.label)) {
+    const labelsHidden = !ds.some((d) => d.label);
+    if (labelsHidden && ask) {
       const st = await navigator.mediaDevices.getUserMedia({ audio: true });
       st.getTracks().forEach((t) => t.stop());
       ds = await navigator.mediaDevices.enumerateDevices();
     }
-    return ds.filter((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications');
-  }
-
-  // Returns the DualSense's audio output, or null. With ask=true, requests
-  // microphone permission if needed so device names become visible.
-  // preferred: a device label chosen by hand in Haptics diagnostics.
-  static async findDevice(ask = false, preferred = '') {
-    const outs = await DualSenseHapticsAudio.outputs(ask);
-    if (preferred) { const m = outs.find((d) => d.label === preferred); if (m) return m; }
-    // "Wireless Controller" alone also matches e.g. "Xbox Wireless Controller" headsets
-    const cands = outs.filter((d) => NEEDLE.test(d.label) && !/xbox|xinput/i.test(d.label));
-    return cands.find((d) => /DualSense/i.test(d.label)) || cands[0] || null;
+    return ds.find((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications' && NEEDLE.test(d.label)) || null;
   }
 
   get active() { return !!this.node; }
 
   async open(device) {
     await this.close();
-    // route to the DualSense from the start (sinkId option, Chrome 110+), then
-    // confirm it really is routed there and not to the default speakers
-    let ctx;
-    try { ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive', sinkId: device.deviceId }); }
-    catch { ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' }); }
+    const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
     try {
-      if (ctx.sinkId !== device.deviceId) await ctx.setSinkId(device.deviceId);
-      if (ctx.sinkId !== device.deviceId) throw new Error(`the browser kept the audio on the default output instead of “${device.label}”`);
+      await ctx.setSinkId(device.deviceId);
       const max = ctx.destination.maxChannelCount;
       if (max < 4) {
         throw new Error(`the DualSense audio device opened with ${max} channels; set it to 4 channels `
@@ -69,40 +55,12 @@ export class DualSenseHapticsAudio {
       node.connect(ctx.destination);
       node.port.postMessage({ gain: this.gain });
       ctx.resume().catch(() => {}); // never await: it can stay pending without a gesture
-      this.ctx = ctx; this.node = node; this.device = device; this.lastError = null;
+      this.ctx = ctx; this.node = node; this.device = device;
       return true;
     } catch (e) {
-      this.lastError = e.message;
       ctx.close().catch(() => {});
       throw e;
     }
-  }
-
-  // Diagnostics: a plain tone on chosen output channels (0-based) of the
-  // DualSense audio device. Channels 0+1 are its speaker, 2+3 the actuators.
-  tone(channels, { freq = 170, seconds = 0.8, level = 0.6 } = {}) {
-    const ctx = this.ctx;
-    if (!ctx) return false;
-    ctx.resume().catch(() => {});
-    const osc = new OscillatorNode(ctx, { frequency: freq });
-    const amp = new GainNode(ctx, { gain: level });
-    const merge = new ChannelMergerNode(ctx, { numberOfInputs: 4 });
-    merge.channelInterpretation = 'discrete';
-    osc.connect(amp);
-    for (const ch of channels) amp.connect(merge, 0, ch);
-    merge.connect(ctx.destination);
-    osc.start(); osc.stop(ctx.currentTime + seconds);
-    osc.onended = () => { try { merge.disconnect(); } catch {} };
-    return true;
-  }
-
-  // what the browser actually opened
-  info() {
-    const c = this.ctx;
-    if (!c) return `not open${this.lastError ? `: ${this.lastError}` : ''}`;
-    const d = c.destination;
-    return `${this.device?.label} · ${c.state} · ${c.sampleRate} Hz · device channels ${d.maxChannelCount}, using ${d.channelCount} (${d.channelInterpretation})`
-      + ` · latency ${Math.round((c.baseLatency || 0) * 1000)}+${Math.round((c.outputLatency || 0) * 1000)} ms · routed to ${c.sinkId === this.device?.deviceId ? 'the device above' : c.sinkId ? 'ANOTHER device' : 'the DEFAULT output (wrong)'}`;
   }
 
   setGain(g) { this.gain = g; this.node?.port.postMessage({ gain: g }); }

@@ -150,6 +150,3 @@ code { font-family: ui-monospace, monospace; font-size: .85rem; }
 #battery-label.low { color: var(--error); font-weight: 600; }
 
 .hid-log { max-height: 14rem; overflow: auto; background: rgba(0,0,0,.35); padding: .5rem; border-radius: 6px; white-space: pre-wrap; }
-
-/* while streaming: no pull-to-refresh, overscroll or swipe navigation */
-html.nav-guard, html.nav-guard body { overscroll-behavior: none; }

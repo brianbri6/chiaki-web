@@ -1,5 +1,5 @@
 import { DualSenseHID, BTN, hidEvents, hidLog } from './dualsense.js';
-import { loadSettings, importSettings, renderSettings, QUALITY_LADDER, ACTIONS, comboMask, h, saveSettings } from './settings.js';
+import { loadSettings, importSettings, renderSettings, QUALITY_LADDER, ACTIONS, comboMask, h } from './settings.js';
 import { TouchControls, isTouchDevice } from './touch-controls.js';
 import { DualSenseHapticsAudio } from './dualsense-haptics.js';
 
@@ -40,14 +40,8 @@ async function apiFetch(path, opts, init) {
     init.body = JSON.stringify(opts.json);
     delete init.json;
   }
-  let r;
-  try { r = await fetch(path, init); }
-  catch { return { ok: false, offline: true, error: 'Can’t reach the chiaki-web server' }; }
-  if (r.status === 401 && !path.startsWith('/api/login')) {
-    // mid-stream the stream view stays up: the session decides what to do
-    if (!session) show('login-view');
-    const e = new Error('login required'); e.loginRequired = true; throw e;
-  }
+  const r = await fetch(path, init);
+  if (r.status === 401 && !path.startsWith('/api/login')) { show('login-view'); throw new Error('login required'); }
   return r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
 }
 
@@ -161,10 +155,8 @@ document.addEventListener('click', (e) => {
 // The server classifies each request by its source address (LAN vs VPN).
 // Re-check when the browser says the connection changed, when the page comes
 // back to the foreground, and every 5 s as a backstop.
-let signedOut = false;
 async function refreshNetwork() {
-  const r = await api('/api/network', { quiet: true }).catch((e) => { if (e.loginRequired) signedOut = true; return null; });
-  if (r?.ok) signedOut = false;
+  const r = await api('/api/network', { quiet: true }).catch(() => null);
   if (!r?.ok || r.network === state.network) return !!r?.ok;
   const was = state.network;
   state.network = r.network;
@@ -354,40 +346,7 @@ async function openSettings(tab) {
         return list;
       },
       enableAndTestHaptics,
-      hapticsDiag: () => {
-        const info = h('div', { class: 'muted small' });
-        const upd = () => { info.textContent = haptics.info(); };
-        const iv = setInterval(() => { if (!info.isConnected) return clearInterval(iv); upd(); }, 1000);
-        upd();
-        const play = async (chs, opts, what) => {
-          if (!haptics.active && !(await ensureHaptics(true))) { upd(); return; }
-          haptics.tone(chs, opts); upd();
-          toast(`Playing on ${what}`, 2000);
-        };
-        // which audio output is the DualSense: chosen automatically, or by hand
-        const pickEl = h('select', { onchange: async () => {
-          s.hapticsDeviceName = pickEl.value; saveSettings(s);
-          await haptics.close(); await ensureHaptics(true); upd();
-          toast(haptics.active ? `Haptics now use “${haptics.device.label}”` : 'Could not open that device', 4000);
-        } }, h('option', { value: '' }, 'Automatic (DualSense / Wireless Controller)'));
-        DualSenseHapticsAudio.outputs(true).then((outs) => {
-          for (const d of outs) pickEl.append(h('option', { value: d.label }, d.label));
-          pickEl.value = s.hapticsDeviceName || '';
-          hidLog(`audio outputs: ${outs.map((d) => d.label).join(' | ') || '(none visible)'}`);
-        }).catch(() => {});
-        return h('details', {}, h('summary', {}, 'Haptics diagnostics'),
-          h('p', { class: 'row gap wrap' }, h('span', {}, 'Haptics audio device:'), pickEl),
-          h('p', { class: 'muted small' }, 'Must be the DualSense’s own output, often “Speakers (Wireless Controller)” or “… (DualSense Wireless Controller)”. If the tones come out of the PC speakers, pick the controller here.'),
-          h('p', { class: 'muted small' }, 'Each button plays a tone on one part of the DualSense’s USB audio device. Tell which ones you feel or hear.'),
-          h('div', { class: 'row gap wrap' },
-            h('button', { onclick: () => play([0, 1], { freq: 440, level: 0.3 }, 'channels 1+2 (controller speaker: you should hear a beep)') }, 'Speaker beep (ch 1+2)'),
-            h('button', { onclick: () => play([2], {}, 'channel 3 (left actuator)') }, 'Left actuator (ch 3)'),
-            h('button', { onclick: () => play([3], {}, 'channel 4 (right actuator)') }, 'Right actuator (ch 4)'),
-            h('button', { onclick: () => play([2, 3], {}, 'channels 3+4 (both actuators)') }, 'Both actuators (ch 3+4)'),
-            h('button', { onclick: () => play([0, 1, 2, 3], {}, 'all 4 channels') }, 'All channels')),
-          info);
-      },
-      hapticsStatus: () => (haptics.active ? `On: ${haptics.device.label}${session?.conn?.hapticsOn ? ' · stream sending haptics' : ''}` : !input.hid?.device ? 'Connect the DualSense by USB first'
+      hapticsStatus: () => (haptics.active ? `On: ${haptics.device.label}` : !input.hid?.device ? 'Connect the DualSense by USB first'
         : input.hid.bluetooth ? 'Bluetooth: rumble emulation (haptics audio needs USB)' : 'Off (rumble emulation)'),
       setHapticGain: () => haptics.setGain(s.hapticIntensity / 100),
       consolesTab,
@@ -519,12 +478,12 @@ const hapticsWanted = () => s.dualsenseHaptics === 'audio' && !!input.hid?.devic
 async function ensureHaptics(ask = false) {
   if (!hapticsWanted()) { if (haptics.active) await haptics.close(); return false; }
   try {
-    const dev = await DualSenseHapticsAudio.findDevice(ask, s.hapticsDeviceName);
+    const dev = await DualSenseHapticsAudio.findDevice(ask);
     if (!dev) {
       if (ask) toast('DualSense audio device not found. Connect the controller by USB cable (Bluetooth has no haptics audio).', 7000);
       return false;
     }
-    if (!haptics.active || haptics.device?.deviceId !== dev.deviceId) { await haptics.open(dev); hidLog(`haptics device: ${dev.label}`); }
+    if (!haptics.active || haptics.device?.deviceId !== dev.deviceId) await haptics.open(dev);
     haptics.setGain(s.hapticIntensity / 100);
     return true;
   } catch (e) {
@@ -532,26 +491,6 @@ async function ensureHaptics(ask = false) {
     return false;
   }
 }
-
-// Keep the running stream's haptics mode in step with the DualSense: open its
-// haptics audio when it (re)appears, and switch the streamer between raw
-// haptics audio and rumble conversion without restarting the stream.
-let hapticsSyncing = null;
-function syncHaptics() {
-  if (hapticsSyncing) return hapticsSyncing;
-  hapticsSyncing = (async () => {
-    if (hapticsWanted() && !haptics.active) await ensureHaptics(false);
-    if (!hapticsWanted() && haptics.active) await haptics.close();
-    const on = haptics.active;
-    hapticsLog(`haptics ${on ? `on: ${haptics.device.label}` : 'off'} (${!input.hid?.device ? 'no DualSense over WebHID' : input.hid.bluetooth ? 'Bluetooth' : s.dualsenseHaptics !== 'audio' ? 'set to rumble' : on ? 'USB' : 'audio device not opened'})`);
-    if (session?.conn && !session.conn.closed && session.conn.hapticsOn !== on) {
-      session.conn.hapticsOn = on;
-      session.sendJson({ cmd: 'haptics', on });
-    }
-  })().finally(() => { hapticsSyncing = null; });
-  return hapticsSyncing;
-}
-function hapticsLog(msg) { if (msg !== hapticsLog.last) { hapticsLog.last = msg; hidLog(msg); } }
 
 async function enableAndTestHaptics() {
   if (!input.hid?.device) { toast('Connect the DualSense first (Connect DualSense, USB).'); return; }
@@ -721,7 +660,7 @@ async function attachHid(device, { quiet = false } = {}) {
         onMuteButton: () => { if (input.hid === ds && session) toggleMic(); },
         onDisconnect: (reason) => {
           if (input.hid !== ds) return;
-          input.hid = null; ctl.active = pickController(); haptics.close().then(syncHaptics); updateControllerLabel(); updateTouchControls();
+          input.hid = null; ctl.active = pickController(); haptics.close(); updateControllerLabel(); updateTouchControls();
           // still visible as a plain gamepad? then input carries on, nothing was lost
           if (!connectedPads().some((g) => padKey(g) === 'dualsense')) controllerLost('DualSense');
           else toast('DualSense full support stopped responding; using basic gamepad input');
@@ -741,14 +680,7 @@ async function attachHid(device, { quiet = false } = {}) {
         hidLog(`  ${ds.kind} entry: ${ok ? 'reports flowing' : 'silent'} (${ds.rawText}), attempt ${attempt}`);
         return { ds, ok };
       });
-      // first entry that sends wins straight away (a silent ghost entry would
-      // otherwise hold every attach up for its full timeout)
-      const first = await new Promise((resolve) => {
-        let left = tries.length;
-        tries.forEach((t) => t.then((r) => { if (r?.ok) resolve(r.ds); if (--left === 0) resolve(null); }));
-      });
-      if (first) for (const t of tries) t.then((r) => { if (r && r.ds !== first) r.ds.close().catch(() => {}); });
-      const res = first ? [{ ds: first, ok: true }] : (await Promise.all(tries)).filter(Boolean);
+      const res = (await Promise.all(tries)).filter(Boolean);
       winner = res.find((r) => r.ok)?.ds || null;
       const keep = winner || (attempt === 3 ? (res.find((r) => r.ds.device === device) || res[0])?.ds : null);
       for (const r of res) if (r.ds !== keep) await r.ds.close().catch(() => {});
@@ -764,31 +696,12 @@ async function attachHid(device, { quiet = false } = {}) {
     updateTouchControls();
     if (winner) toast(quiet ? `${ds.name} connected` : `${ds.name} connected: touchpad, motion, haptics and adaptive triggers on`);
     else toast('DualSense opened, but it sends no data over WebHID. Using basic gamepad input meanwhile. Settings → Controllers → DualSense log shows why.', 9000);
-    syncHaptics();
   })().catch((e) => { hidTrouble = true; hidLog(`attach failed: ${e.message}`); toast('Could not open the DualSense: ' + e.message, 7000); updateControllerLabel(); }).finally(() => { hidAttaching = null; });
   return hidAttaching;
 }
-// Chrome only shows its device picker during the click itself, so
-// requestDevice() must be the first thing the click does: no await before it.
 async function connectHid() {
-  let pick;
-  try { pick = DualSenseHID.request(); hidLog('picker: opened'); }
-  catch (e) { hidLog(`picker: refused: ${e.message}`); toast('Chrome refused to open the controller picker: ' + e.message, 8000); return; }
-  await useChosenHid(pick);
-}
-async function useChosenHid(pick) {
-  let dev;
-  try { dev = await pick; }
-  catch (e) {
-    hidLog(`picker: ${e.name}: ${e.message}`);
-    if (e.name !== 'NotFoundError') toast('Could not open the controller picker: ' + e.message, 8000);
-    return;
-  }
-  if (!dev) { hidLog('picker: nothing chosen'); return; }
-  hidLog(`picker: chose ${dev.productName || 'DualSense'}`);
-  clearTimeout(reattachTimer);
-  await hidAttaching?.catch?.(() => {}); // a background attach must not swallow this one
-  await attachHid(dev);
+  try { const dev = await DualSenseHID.request(); if (dev) await attachHid(dev); }
+  catch (e) { toast('Could not open controller: ' + e.message); }
 }
 for (const id of ['hid-btn', 'hid-btn-stream']) $(id)?.addEventListener('click', (e) => (e.currentTarget.dataset.reset ? resetHid() : connectHid()));
 // Auto-detect: a DualSense this site was allowed before attaches by itself when plugged in
@@ -801,18 +714,12 @@ navigator.hid?.addEventListener('connect', (e) => {
 navigator.hid?.addEventListener('disconnect', (e) => { if (DualSenseHID.isDualSense(e.device)) hidLog('Chrome: DualSense unplugged'); });
 async function resetHid() {
   clearTimeout(reattachTimer);
-  // picker first (it must open inside the click); the reset runs alongside it
-  let pick;
-  try { pick = DualSenseHID.request(); hidLog('picker: opened (reset)'); }
-  catch (e) { hidLog(`picker: refused: ${e.message}`); toast('Chrome refused to open the controller picker: ' + e.message, 8000); return; }
-  if (input.hid) { const old = input.hid; input.hid = null; old.release(); }
-  // forget every DualSense entry so Chrome lets go of whatever it still holds
-  navigator.hid.getDevices().then((devs) => {
-    const ds = devs.filter((d) => DualSenseHID.isDualSense(d));
-    hidLog(`reset: forgetting ${ds.length} device(s)`);
-    for (const d of ds) (d.forget?.() ?? d.close()).catch(() => {});
-  }).catch(() => {});
-  await useChosenHid(pick);
+  try {
+    await hidAttaching?.catch?.(() => {});
+    if (input.hid) { const old = input.hid; input.hid = null; old.release(); }
+    const dev = await DualSenseHID.resetAndRequest();
+    if (dev) await attachHid(dev);
+  } catch (e) { toast('Could not reset the DualSense: ' + e.message, 7000); }
   updateControllerLabel();
 }
 
@@ -1083,7 +990,7 @@ class StreamSession {
     return new Promise((resolve) => {
       const gen = ++this.gen;
       const c = this.conn = { gen, ws: null, decoder: null, audioDecoder: null, audioTs: 0, needKey: true,
-        configuring: false, connected: false, firstFrame: false, quit: null, resolve, attemptsLeft: attempts - 1, hapticsOn: haptics.active };
+        configuring: false, connected: false, firstFrame: false, quit: null, resolve, attemptsLeft: attempts - 1 };
       const p = this.profile;
       const q = new URLSearchParams({ console: this.consoleId, res: p.res, fps: p.fps, bitrate: p.bitrate, codec: this.codec,
         loss: (s.packetLossMax / 100).toFixed(2), idr: s.idrOnFec ? '1' : '0', haptics: haptics.active ? '1' : '0' });
@@ -1148,18 +1055,12 @@ class StreamSession {
     audioOut.reset();
     const t0 = performance.now();
     let ok = false;
-    // keep the stream menu up while reconnecting: Disconnect stops the retries,
-    // and the fullscreen button is right there
-    $('toolbar').classList.add('pinned', 'visible');
     for (let attempt = 0; !this.tornDown && performance.now() - t0 < 60000; attempt++) {
       setStatus(attempt ? 'Connection lost, reconnecting…' : 'Connection lost, waiting for the network…');
       await new Promise((r) => setTimeout(r, attempt ? Math.min(4000, 1000 + attempt * 750) : 800));
       if (this.tornDown) return;
       // which network are we on now? (also confirms the server is reachable)
-      if (!(await refreshNetwork())) {
-        if (signedOut) { this.recovering = false; this.quitReason = 'Signed out of chiaki-web. Sign in again to reconnect'; this.quitError = true; this.end(); show('login-view'); return; }
-        continue;
-      }
+      if (!(await refreshNetwork())) continue;
       if (s.useProfile === 'auto') sessionOverride = null; // new network: its own profile
       const profile = activeProfile();
       if (profile.which !== this.profile.which || profile.bitrate !== this.profile.bitrate) {
@@ -1171,7 +1072,6 @@ class StreamSession {
       await this.closeConn(this.conn);
     }
     this.recovering = false;
-    if (!this.menuPinnedByUser) $('toolbar').classList.remove('pinned');
     if (this.tornDown) return;
     if (!ok) { this.quitReason = 'Connection lost and couldn’t reconnect within a minute'; this.quitError = true; this.end(); return; }
     setStatus(null);
@@ -1242,7 +1142,6 @@ class StreamSession {
         else if (s.startMicUnmuted && !this.micStarted) setMic(true, { quiet: true });
         else input.hid?.setMicMute(true);
         this.micStarted = true;
-        syncHaptics(); // the DualSense may have attached while this was connecting
         $('mic-btn').classList.toggle('on', mic.on);
         $('mic-btn').textContent = mic.on ? '🎤 On' : '🎤 Muted';
         if (!videoEnabled()) { this.firstFrameShown(c); setStatus(`${s.audioVideo === 'neither' ? 'Audio and video' : 'Video'} disabled (Settings → General)`, { spinner: false }); }
@@ -1448,12 +1347,6 @@ class StreamSession {
 
   // ---- user disconnect
   async stop() {
-    if (this.recovering) {
-      this.closedByUser = true;
-      this.quitReason = 'Stopped reconnecting';
-      this.end();
-      return;
-    }
     let action = s.actionOnDisconnect;
     if (action === 'ask') {
       action = await confirmDialog('Disconnect from the PS5. Put it in rest mode too?', [['Cancel', 'cancel'], ['Just disconnect', 'nothing'], ['Rest mode', 'sleep', true]]);
@@ -1480,7 +1373,6 @@ class StreamSession {
     input.hid?.setMicMute(false, false); // LED off outside a stream
     touch.releaseAll();
     if (session === this) session = null;
-    if (!session) guardNavigation(false);
     sessionOverride = null;
     setStatus(null);
     $('toolbar').classList.remove('pinned');
@@ -1534,7 +1426,6 @@ async function startStream(consoleId) {
   if (!('VideoDecoder' in window)) { toast('This browser has no WebCodecs. Use Chrome, Edge, or the Quest browser over HTTPS.', 8000); return; }
   if (session) return;
   if (audioEnabled()) audioOut.ensure().catch(() => {}); // inside the click: allowed to start audio
-  haptics.ctx?.resume().catch(() => {}); // opened at page load (no click yet): start it now
   busy.start(); // spinner until the stream screen (with its own centred status) is up
   try {
   if (hapticsWanted()) {
@@ -1547,46 +1438,7 @@ async function startStream(consoleId) {
   const profile = activeProfile();
   session = new StreamSession(consoleId, profile, await resolveCodec(profile.codec));
   } finally { busy.end(); }
-  guardNavigation(true);
   await session.start();
-}
-
-// ------------------------------------------------------------------ accidental navigation protection
-// While streaming: refresh / close tab / typing a URL asks "Leave site?";
-// Back (button, Alt+Left, mouse side button, Android swipe-back) is caught
-// and needs a second press within 2 s, which ends the stream instead of
-// leaving the page; pull-to-refresh and overscroll gestures are off.
-let navGuard = false, backArmedAt = 0;
-function guardNavigation(on) {
-  on = on && s.navProtection !== false;
-  if (on === navGuard) return;
-  navGuard = on;
-  document.documentElement.classList.toggle('nav-guard', on);
-  if (on) history.pushState({ chiakiStream: true }, '');
-  else if (history.state?.chiakiStream) history.back(); // drop our extra entry
-}
-window.addEventListener('beforeunload', (e) => {
-  if (!navGuard || !session) return;
-  e.preventDefault();
-  e.returnValue = ''; // Chrome shows its own "Leave site?" dialog
-});
-window.addEventListener('popstate', () => {
-  if (!navGuard) return;
-  if (!session) { navGuard = false; document.documentElement.classList.remove('nav-guard'); return; }
-  const now = performance.now();
-  if (now - backArmedAt < 2000) {
-    backArmedAt = 0;
-    history.pushState({ chiakiStream: true }, ''); // stays guarded if "Cancel" is picked
-    session.stop(); // the guard comes off when the stream really ends
-    return;
-  }
-  backArmedAt = now;
-  history.pushState({ chiakiStream: true }, '');
-  toast('Press Back again to end the stream', 2000);
-});
-// mouse side buttons (back/forward) would otherwise navigate before popstate
-for (const ev of ['mousedown', 'mouseup', 'auxclick']) {
-  window.addEventListener(ev, (e) => { if (navGuard && (e.button === 3 || e.button === 4)) e.preventDefault(); }, true);
 }
 
 // ------------------------------------------------------------------ microphone (chiaki-ng: mute button / Start Mic Unmuted)
@@ -1708,7 +1560,7 @@ function toggleFullscreen(force) {
   else if (!document.fullscreenElement) $('stream-view').requestFullscreen({ navigationUI: 'hide' })
     .then(() => screen.orientation?.lock?.('landscape').catch(() => {})).catch(() => {});
 }
-function toggleMenu() { const on = $('toolbar').classList.toggle('pinned'); if (session) session.menuPinnedByUser = on; pokeToolbar(); }
+function toggleMenu() { $('toolbar').classList.toggle('pinned'); pokeToolbar(); }
 
 $('disconnect-btn').addEventListener('click', () => session?.stop());
 // On-screen PS button = the controller's PS button: down while pressed, up on release
