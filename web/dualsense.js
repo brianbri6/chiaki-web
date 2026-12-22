@@ -72,9 +72,16 @@ export class DualSenseHID {
 
   // Reconnect to a controller the user already granted, without a prompt.
   static async findGranted() {
-    if (!DualSenseHID.supported()) return null;
-    const devs = await navigator.hid.getDevices();
-    return devs.find((d) => d.vendorId === SONY && DS_PIDS.includes(d.productId)) || null;
+    return (await DualSenseHID.allGranted())[0] || null;
+  }
+
+  // every DualSense entry this site may use. Windows keeps a paired Bluetooth
+  // DualSense listed even while it's on USB or off, so there can be a "ghost".
+  static async allGranted() {
+    if (!DualSenseHID.supported()) return [];
+    const devs = (await navigator.hid.getDevices()).filter((d) => DualSenseHID.isDualSense(d));
+    const bt = (d) => d.collections.some((c) => (c.inputReports || []).some((r) => r.reportId === 0x31));
+    return devs.sort((a, b) => bt(a) - bt(b)); // USB first
   }
 
   // Full reset: revoke this site's WebHID permission for every DualSense, which
@@ -107,7 +114,9 @@ export class DualSenseHID {
     this.bluetooth = device.collections.some((c) => (c.inputReports || []).some((r) => r.reportId === 0x31));
     // Listen before anything else, so controls work immediately even if a
     // feature-report read below is slow; calibration/firmware fill in after.
-    this.onReport = (e) => this.handleInput(e);
+    this.raw = { n: 0, ids: {} };
+    this.btWoken = false;
+    this.onReport = (e) => { this.raw.n++; this.raw.ids[e.reportId] = e.data.byteLength; this.handleInput(e); };
     device.addEventListener('inputreport', this.onReport);
     this.onHidDisconnect = (e) => { if (e.device === this.device) this.lost('unplugged'); };
     navigator.hid.addEventListener('disconnect', this.onHidDisconnect);
@@ -131,11 +140,25 @@ export class DualSenseHID {
     const t0 = performance.now();
     return new Promise((res) => {
       const iv = setInterval(() => {
-        if (this.lastReport > t0 - 50) { clearInterval(iv); res(true); }
+        if (this.lastReport > t0 - 50) { clearInterval(iv); res(true); return; }
+        // Bluetooth starts in a short "simple" report mode; reading the
+        // calibration feature report and sending one output report switches it
+        // to full reports (as SDL does). Do that once if only short ones arrive.
+        if (this.device && this.raw.n && !this.btWoken) {
+          this.btWoken = true;
+          hidLog(`only short reports (${this.rawText}); switching to full reports`);
+          this.loadCalibration().catch(() => {}); this.out.ledDirty = true; this.queueOutput();
+        }
         else if (!this.device || performance.now() - t0 > ms) { clearInterval(iv); res(false); }
       }, 50);
     });
   }
+
+  get rawText() {
+    const ids = Object.entries(this.raw?.ids || {}).map(([id, len]) => `0x${(+id).toString(16).padStart(2, '0')}:${len}B`).join(' ');
+    return `${this.raw?.n || 0} reports${ids ? ` ${ids}` : ''}`;
+  }
+  get kind() { return this.bluetooth ? 'Bluetooth' : 'USB'; }
 
   // reports arriving right now? (if not, the app falls back to the Gamepad API)
   get fresh() { return !!this.device && performance.now() - this.lastReport < 400; }

@@ -333,7 +333,7 @@ async function openSettings(tab) {
         h('button', { hidden: !DualSenseHID.supported(), onclick: resetHid, title: 'Makes Chrome let go of a stuck DualSense, then asks for it again' }, 'Reset DualSense')),
       hidLog: () => {
         const pre = h('pre', { class: 'hid-log small' }, hidEvents.join('\n') || '(nothing yet)');
-        const iv = setInterval(() => { if (!pre.isConnected) return clearInterval(iv); pre.textContent = (hidEvents.join('\n') || '(nothing yet)') + (input.hid?.device ? `\nnow: opened=${input.hid.device.opened}, reports ${input.hid.fresh ? 'flowing' : 'silent'}` : '\nnow: not attached'); }, 1000);
+        const iv = setInterval(() => { if (!pre.isConnected) return clearInterval(iv); pre.textContent = (hidEvents.join('\n') || '(nothing yet)') + (input.hid?.device ? `\nnow: ${input.hid.kind} entry, opened=${input.hid.device.opened}, reports ${input.hid.fresh ? 'flowing' : 'silent'} (${input.hid.rawText})` : '\nnow: not attached'); }, 1000);
         return h('details', {}, h('summary', {}, 'DualSense log'), pre,
           h('button', { onclick: () => navigator.clipboard?.writeText(pre.textContent).then(() => toast('Copied')) }, 'Copy log'));
       },
@@ -646,40 +646,56 @@ async function attachHid(device, { quiet = false } = {}) {
   if (input.hid?.device === device && input.hid.fresh) return;
   if (hidAttaching) return hidAttaching;
   hidAttaching = (async () => {
-    if (input.hid) { await input.hid.close().catch(() => {}); input.hid = null; }
-    const ds = new DualSenseHID({
-      onState: (st) => { input.pad = st; noteHidActivity(st); sendPad(); },
-      onMotion: (g, a) => { if (ctl.active?.kind === 'hid') session?.sendMotion(s.gyroInverted ? g.map((x) => -x) : g, a); },
-      onMuteButton: () => { if (session) toggleMic(); },
-      onDisconnect: (reason) => {
-        if (input.hid !== ds) return;
-        input.hid = null; ctl.active = pickController(); haptics.close(); updateControllerLabel(); updateTouchControls();
-        // still visible as a plain gamepad? then input carries on, nothing was lost
-        if (!connectedPads().some((g) => padKey(g) === 'dualsense')) controllerLost('DualSense');
-        else toast('DualSense full support stopped responding; using basic gamepad input');
-        if (reason !== 'unplugged') { hidTrouble = true; scheduleHidReattach(); }
-        updateControllerLabel();
-      },
-    });
-    if (hidStuck.has(device)) throw new Error('the controller is still held from its last connection. Use “Reset DualSense”, or unplug it, wait 2 seconds and plug it back in');
-    hidLog(`attach: ${device.productName || 'DualSense'}, opened=${device.opened}`);
-    // Open, then make sure input reports actually flow. Right after a re-plug or
-    // wake the controller can open fine but stay silent; close and reopen it.
-    for (let attempt = 1; ; attempt++) {
-      await ds.open(device).catch((e) => { hidStuck.add(device); throw e; });
-      if (await ds.waitForReports(1500)) { hidLog(`reports flowing (attempt ${attempt})`); hidTrouble = false; break; }
-      hidLog(`no reports after open (attempt ${attempt})`);
-      if (attempt >= 3) { hidTrouble = true; break; } // keep it attached; the Gamepad API covers input meanwhile
-      await ds.close();
-      await new Promise((r) => setTimeout(r, 800));
+    if (input.hid) { const old = input.hid; input.hid = null; await old.close().catch(() => {}); }
+    // Try this device and every other granted DualSense entry at once and keep
+    // the one that really sends reports: on Windows a paired-but-absent
+    // Bluetooth entry opens fine and then stays silent forever.
+    const cands = [device, ...(await DualSenseHID.allGranted().catch(() => []))]
+      .filter((d, i, arr) => d && arr.indexOf(d) === i && !hidStuck.has(d));
+    if (!cands.length) throw new Error('the controller is still held from its last connection. Use “Reset DualSense”, or unplug it, wait 2 seconds and plug it back in');
+    const mk = () => {
+      const ds = new DualSenseHID({
+        onState: (st) => { if (input.hid !== ds) return; input.pad = st; noteHidActivity(st); sendPad(); },
+        onMotion: (g, a) => { if (input.hid === ds && ctl.active?.kind === 'hid') session?.sendMotion(s.gyroInverted ? g.map((x) => -x) : g, a); },
+        onMuteButton: () => { if (input.hid === ds && session) toggleMic(); },
+        onDisconnect: (reason) => {
+          if (input.hid !== ds) return;
+          input.hid = null; ctl.active = pickController(); haptics.close(); updateControllerLabel(); updateTouchControls();
+          // still visible as a plain gamepad? then input carries on, nothing was lost
+          if (!connectedPads().some((g) => padKey(g) === 'dualsense')) controllerLost('DualSense');
+          else toast('DualSense full support stopped responding; using basic gamepad input');
+          if (reason !== 'unplugged') { hidTrouble = true; scheduleHidReattach(); }
+          updateControllerLabel();
+        },
+      });
+      return ds;
+    };
+    hidLog(`attach: trying ${cands.length} DualSense entr${cands.length > 1 ? 'ies' : 'y'}`);
+    let winner = null, fallback = null;
+    for (let attempt = 1; attempt <= 3 && !winner; attempt++) {
+      const tries = cands.map(async (d) => {
+        const ds = mk();
+        try { await ds.open(d); } catch (e) { hidStuck.add(d); hidLog(`  ${d.productName}: open failed: ${e.message}`); return null; }
+        const ok = await ds.waitForReports(2000);
+        hidLog(`  ${ds.kind} entry: ${ok ? 'reports flowing' : 'silent'} (${ds.rawText}), attempt ${attempt}`);
+        return { ds, ok };
+      });
+      const res = (await Promise.all(tries)).filter(Boolean);
+      winner = res.find((r) => r.ok)?.ds || null;
+      const keep = winner || (attempt === 3 ? (res.find((r) => r.ds.device === device) || res[0])?.ds : null);
+      for (const r of res) if (r.ds !== keep) await r.ds.close().catch(() => {});
+      fallback = keep;
+      if (!winner && attempt < 3) await new Promise((r) => setTimeout(r, 800));
     }
+    const ds = winner || fallback;
+    if (!ds) throw new Error('the controller didn’t open');
+    hidTrouble = !winner;
     input.hid = ds;
     ctl.lastActive.set('dualsense', performance.now());
     updateControllerLabel();
     updateTouchControls();
-    toast(quiet ? `${ds.name} connected` : `${ds.name} connected: touchpad, motion, haptics and adaptive triggers on`);
-    // if no input report arrives, the Gamepad API keeps it usable; say so once
-    setTimeout(() => { if (input.hid === ds && !ds.fresh) toast('DualSense connected, but its WebHID reports aren’t arriving (another app may be holding it). Using basic gamepad input meanwhile.', 9000); }, 2000);
+    if (winner) toast(quiet ? `${ds.name} connected` : `${ds.name} connected: touchpad, motion, haptics and adaptive triggers on`);
+    else toast('DualSense opened, but it sends no data over WebHID. Using basic gamepad input meanwhile. Settings → Controllers → DualSense log shows why.', 9000);
   })().catch((e) => { hidTrouble = true; hidLog(`attach failed: ${e.message}`); toast('Could not open the DualSense: ' + e.message, 7000); updateControllerLabel(); }).finally(() => { hidAttaching = null; });
   return hidAttaching;
 }
