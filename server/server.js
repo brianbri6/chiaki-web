@@ -87,7 +87,26 @@ function publicConsole(c) {
 
 // ------------------------------------------------------------------ auth
 
-const sessions = new Map(); // token -> expiry ms
+// Logins survive server restarts (reinstall, update, crash): kept in
+// sessions.json next to config.json, as SHA-256 of the token (never the token).
+const SESSIONS_PATH = path.join(path.dirname(CONFIG_PATH), 'sessions.json');
+const sessions = new Map(); // sha256(token) -> expiry ms
+try {
+  const now = Date.now();
+  for (const [k, exp] of Object.entries(JSON.parse(fs.readFileSync(SESSIONS_PATH, 'utf8')))) if (exp > now) sessions.set(k, exp);
+} catch {}
+let saveSessionsTimer = null;
+function saveSessions() {
+  clearTimeout(saveSessionsTimer);
+  saveSessionsTimer = setTimeout(() => {
+    try {
+      const tmp = SESSIONS_PATH + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(sessions)), { mode: 0o600 });
+      fs.renameSync(tmp, SESSIONS_PATH);
+    } catch (e) { console.warn('could not save sessions:', e.message); }
+  }, 200);
+}
+const tokenKey = (t) => crypto.createHash('sha256').update(t).digest('hex');
 const SESSION_TTL = 1000 * 60 * 60 * 24 * 30;
 let lastFailedLogin = 0;
 
@@ -109,13 +128,16 @@ function tokenFromReq(req) {
 function isAuthed(req) {
   const t = tokenFromReq(req);
   if (!t) return false;
-  const exp = sessions.get(t);
-  if (!exp || exp < Date.now()) { sessions.delete(t); return false; }
+  const k = tokenKey(t), exp = sessions.get(k), now = Date.now();
+  if (!exp || exp < now) { if (sessions.delete(k)) saveSessions(); return false; }
+  // sliding expiry: a login in use doesn't run out (renewed at most daily)
+  if (exp - now < SESSION_TTL - 86400000) { sessions.set(k, now + SESSION_TTL); saveSessions(); }
   return true;
 }
 function newSessionCookie() {
   const token = crypto.randomBytes(32).toString('hex');
-  sessions.set(token, Date.now() + SESSION_TTL);
+  sessions.set(tokenKey(token), Date.now() + SESSION_TTL);
+  saveSessions();
   return `cw_session=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_TTL / 1000}`;
 }
 
@@ -252,7 +274,7 @@ async function handleApi(req, res, url, cfg) {
 
   // ---- account
   if (p === '/api/logout' && m === 'POST') {
-    sessions.delete(tokenFromReq(req));
+    sessions.delete(tokenKey(tokenFromReq(req) || '')); saveSessions();
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': 'cw_session=; Path=/; Max-Age=0' });
   }
   if (p === '/api/password' && m === 'POST') {
@@ -261,12 +283,14 @@ async function handleApi(req, res, url, cfg) {
     if (typeof password !== 'string' || password.length < 10) return sendJson(res, 400, { ok: false, error: 'Use at least 10 characters' });
     cfg.password_hash = hashPassword(password);
     saveConfig(cfg);
-    sessions.clear(); // sign out every other device
+    sessions.clear(); saveSessions(); // sign out every other device
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': newSessionCookie() });
   }
 
   // cheap: lets the page notice LAN <-> VPN changes without reloading
-  if (p === '/api/network' && m === 'GET') return sendJson(res, 200, { ok: true, network: networkOf(req) });
+  // (also renews the browser's login cookie, so a login in use never expires)
+  if (p === '/api/network' && m === 'GET') return sendJson(res, 200, { ok: true, network: networkOf(req) },
+    { 'Set-Cookie': `cw_session=${tokenFromReq(req)}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_TTL / 1000}` });
 
   // ---- consoles
   if (p === '/api/consoles' && m === 'GET') {

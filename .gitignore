@@ -4,3 +4,4 @@ streamer/chiaki-ng/
 streamer/chiaki-webd
 *.log
 web/version.json
+server/sessions.json
