@@ -354,6 +354,26 @@ async function openSettings(tab) {
         return list;
       },
       enableAndTestHaptics,
+      hapticsDiag: () => {
+        const info = h('div', { class: 'muted small' });
+        const upd = () => { info.textContent = haptics.info(); };
+        const iv = setInterval(() => { if (!info.isConnected) return clearInterval(iv); upd(); }, 1000);
+        upd();
+        const play = async (chs, opts, what) => {
+          if (!haptics.active && !(await ensureHaptics(true))) { upd(); return; }
+          haptics.tone(chs, opts); upd();
+          toast(`Playing on ${what}`, 2000);
+        };
+        return h('details', {}, h('summary', {}, 'Haptics diagnostics'),
+          h('p', { class: 'muted small' }, 'Each button plays a tone on one part of the DualSense’s USB audio device. Tell which ones you feel or hear.'),
+          h('div', { class: 'row gap wrap' },
+            h('button', { onclick: () => play([0, 1], { freq: 440, level: 0.3 }, 'channels 1+2 (controller speaker: you should hear a beep)') }, 'Speaker beep (ch 1+2)'),
+            h('button', { onclick: () => play([2], {}, 'channel 3 (left actuator)') }, 'Left actuator (ch 3)'),
+            h('button', { onclick: () => play([3], {}, 'channel 4 (right actuator)') }, 'Right actuator (ch 4)'),
+            h('button', { onclick: () => play([2, 3], {}, 'channels 3+4 (both actuators)') }, 'Both actuators (ch 3+4)'),
+            h('button', { onclick: () => play([0, 1, 2, 3], {}, 'all 4 channels') }, 'All channels')),
+          info);
+      },
       hapticsStatus: () => (haptics.active ? `On: ${haptics.device.label}${session?.conn?.hapticsOn ? ' · stream sending haptics' : ''}` : !input.hid?.device ? 'Connect the DualSense by USB first'
         : input.hid.bluetooth ? 'Bluetooth: rumble emulation (haptics audio needs USB)' : 'Off (rumble emulation)'),
       setHapticGain: () => haptics.setGain(s.hapticIntensity / 100),

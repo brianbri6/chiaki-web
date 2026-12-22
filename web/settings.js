@@ -283,6 +283,7 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
       row('DualSense Haptics:', select(s, 'dualsenseHaptics', [['audio', 'True haptics over USB audio (like chiaki-ng)'], ['rumble', 'Rumble emulation']]),
         'USB only. The PS5’s haptics audio is played on the DualSense’s actuators through its own audio device.'),
       row('Haptics audio', h('button', { onclick: () => hooks.enableAndTestHaptics() }, 'Enable & test haptics'), hooks.hapticsStatus()),
+      hooks.hapticsDiag(),
       row('True Haptics Intensity:', (() => {
         const out = h('span', { class: 'range-val' }, `${s.hapticIntensity}%`);
         const el = h('input', { type: 'range', min: 0, max: 200, step: 10, value: s.hapticIntensity,
