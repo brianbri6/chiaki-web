@@ -167,6 +167,12 @@
   <div id="busy" hidden><span class="spinner big"></span></div>
   <div id="notice" role="alert" hidden></div>
   <div id="toast" role="status" hidden></div>
+  <!-- fetch every module at once instead of one import level at a time -->
+  <link rel="modulepreload" href="settings.js">
+  <link rel="modulepreload" href="dualsense.js">
+  <link rel="modulepreload" href="touch-controls.js">
+  <link rel="modulepreload" href="touch-art.js">
+  <link rel="modulepreload" href="dualsense-haptics.js">
   <script type="module" src="app.js"></script>
 </body>
 </html>

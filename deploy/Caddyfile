@@ -19,6 +19,9 @@
 
 __ADDRESSES__ {
 	tls internal
+	# compress pages and scripts (~200 KB of page files become ~65 KB);
+	# the stream's WebSocket is not affected
+	encode zstd gzip
 	reverse_proxy 127.0.0.1:__BACKEND_PORT__ {
 		flush_interval -1
 	}

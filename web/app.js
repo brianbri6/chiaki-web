@@ -111,8 +111,11 @@ async function loadDiscovered(quiet = false) {
 
 async function goHome() {
   show('home-view');
+  // show the last known list straight away (instant after a disconnect), then
+  // refresh console states behind it
+  if (state.consoles?.length) renderHome();
   await loadConsoles();
-  renderHome();
+  if (!$('home-view').hidden) renderHome();
   loadDiscovered(true).then(() => { if (!$('home-view').hidden) renderHome(); });
   const auto = state.consoles.find((c) => c.auto_connect);
   if (auto && !state.autoConnected && auto.state === 'ready') { state.autoConnected = true; startStream(auto.id); }
@@ -326,7 +329,11 @@ async function refreshAfterChange() {
 let settingsUI = null;
 const loadHidden = loadConsoles;
 async function openSettings(tab) {
-  await Promise.all([loadConsoles(), loadDiscovered()]);
+  // Open straight away. Only a first visit waits for the console list; the
+  // LAN search (about a second) updates the Consoles tab when it's done.
+  if (!state.consoles?.length) await loadConsoles();
+  else loadConsoles().then(() => { if (!$('settings-view').hidden && settingsUI?.current() === 'Consoles') settingsUI.show('Consoles'); });
+  loadDiscovered(true).then(() => { if (!$('settings-view').hidden && settingsUI?.current() === 'Consoles') settingsUI.show('Consoles'); });
   show('settings-view');
   settingsUI = renderSettings({
     s, root: $('tab-body'), tabsEl: $('tabs'), api,
@@ -367,20 +374,26 @@ async function openSettings(tab) {
         // Chrome permissions / routing checks (refreshed while the panel is open)
         const checks = h('pre', { class: 'hid-log small' }, 'checking…');
         const runChecks = () => DualSenseHapticsAudio.chromeChecks().then((l) => { checks.textContent = l.join('\n'); }).catch(() => {});
-        runChecks();
-        const iv2 = setInterval(() => { if (!checks.isConnected) return clearInterval(iv2); runChecks(); }, 3000);
+        // (runs only while the panel is open; see the toggle handler below)
+        const iv2 = setInterval(() => { if (!checks.isConnected) return clearInterval(iv2); if (checks.closest('details')?.open) runChecks(); }, 3000);
         // which audio output is the DualSense: chosen automatically, or by hand
         const pickEl = h('select', { onchange: async () => {
           s.hapticsDeviceName = pickEl.value; saveSettings(s);
           await haptics.close(); await ensureHaptics(true); upd();
           toast(haptics.active ? `Haptics now use “${haptics.device.label}”` : 'Could not open that device', 4000);
         } }, h('option', { value: '' }, 'Automatic (DualSense / Wireless Controller)'));
-        DualSenseHapticsAudio.outputs(true).then((outs) => {
-          for (const d of outs) pickEl.append(h('option', { value: d.label }, d.label));
+        let listed = false;
+        const listOutputs = () => {
+          if (listed) return; listed = true;
+          if (s.hapticsDeviceName) pickEl.append(h('option', { value: s.hapticsDeviceName }, s.hapticsDeviceName));
           pickEl.value = s.hapticsDeviceName || '';
-          hidLog(`audio outputs: ${outs.map((d) => d.label).join(' | ') || '(none visible)'}`);
-        }).catch(() => {});
-        return h('details', {}, h('summary', {}, 'Haptics diagnostics'),
+          DualSenseHapticsAudio.outputs(true).then((outs) => {
+            pickEl.replaceChildren(pickEl.options[0], ...outs.map((d) => h('option', { value: d.label }, d.label)));
+            pickEl.value = s.hapticsDeviceName || '';
+            hidLog(`audio outputs: ${outs.map((d) => d.label).join(' | ') || '(none visible)'}`);
+          }).catch(() => {});
+        };
+        return h('details', { ontoggle: (e) => { if (e.currentTarget.open) { listOutputs(); runChecks(); upd(); } } }, h('summary', {}, 'Haptics diagnostics'),
           h('p', { class: 'row gap wrap' }, h('span', {}, 'Haptics audio device:'), pickEl),
           h('p', { class: 'muted small' }, 'Must be the DualSense’s own output, often “Speakers (Wireless Controller)” or “… (DualSense Wireless Controller)”. If the tones come out of the PC speakers, pick the controller here.'),
           h('p', { class: 'muted small' }, 'Each button plays a tone on one part of the DualSense’s USB audio device. Tell which ones you feel or hear.'),
@@ -448,8 +461,7 @@ function consolesTab() {
 }
 
 async function configTab() {
-  const psn = await api('/api/psn');
-  const srv = await api('/api/server-settings');
+  const [psn, srv] = await Promise.all([api('/api/psn'), api('/api/server-settings')]);
   const verbose = h('input', { type: 'checkbox', onchange: () =>
     api('/api/server-settings', { method: 'PATCH', json: { verbose_logging: verbose.checked } }) });
   verbose.checked = !!srv.verbose_logging;
@@ -1083,7 +1095,7 @@ class StreamSession {
         loss: (s.packetLossMax / 100).toFixed(2), idr: s.idrOnFec ? '1' : '0', haptics: haptics.active ? '1' : '0' });
       c.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${q}`);
       c.ws.binaryType = 'arraybuffer';
-      c.ws.onmessage = (e) => { if (c.gen === this.gen) typeof e.data === 'string' ? this.onEvent(c, JSON.parse(e.data)) : this.onMedia(c, new Uint8Array(e.data)); };
+      c.ws.onmessage = (e) => { if (c.gen === this.gen && !c.detached && !this.tornDown) typeof e.data === 'string' ? this.onEvent(c, JSON.parse(e.data)) : this.onMedia(c, new Uint8Array(e.data)); };
       c.ws.onclose = () => this.onConnClosed(c);
     });
   }
@@ -1453,9 +1465,20 @@ class StreamSession {
       if (action === 'cancel' || !action) return;
     }
     this.closedByUser = true;
-    setStatus('Disconnecting…');
-    await this.closeConn(this.conn, action === 'sleep' ? 'sleep' : 'stop');
+    this.detachConn(this.conn, action === 'sleep' ? 'sleep' : 'stop');
     this.end();
+  }
+
+  // Send the final command and let the connection finish closing on its own
+  // (the server closes it once chiaki-webd has stopped the PS5 session).
+  // Nothing from it reaches the page any more; 8 s fallback close.
+  detachConn(c, cmd) {
+    if (!c || c.closed) return;
+    c.detached = true;
+    c.onClosed = () => {};
+    try { if (c.ws.readyState === 1) c.ws.send(JSON.stringify({ cmd })); } catch {}
+    this.disposeMedia(c);
+    setTimeout(() => { try { c.ws.close(); } catch {} }, 8000);
   }
 
   end() {
@@ -1463,7 +1486,7 @@ class StreamSession {
     this.tornDown = true;
     clearInterval(this.pingTimer); clearInterval(this.statsTimer);
     const c = this.conn;
-    if (c && !c.closed) { c.onClosed = () => {}; try { c.ws.close(); } catch {} this.disposeMedia(c); }
+    if (c && !c.closed && !c.detached) { c.onClosed = () => {}; try { c.ws.close(); } catch {} this.disposeMedia(c); }
     try { this.wakeLock?.release(); } catch {}
     audioOut.reset();
     input.hid?.resetEffects();

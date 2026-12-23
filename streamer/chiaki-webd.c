@@ -907,15 +907,30 @@ static int cmd_discover(int argc, char **argv)
 	memset(&packet, 0, sizeof(packet));
 	packet.cmd = CHIAKI_DISCOVERY_CMD_SRCH;
 	packet.protocol_version = CHIAKI_DISCOVERY_PROTOCOL_VERSION_PS5;
-	// UDP can drop: ask three times; duplicates are filtered in the callback
-	for(int i = 0; i < 3; i++)
+	// UDP can drop: ask up to three times (duplicates are filtered in the
+	// callback). One console: stop the moment it has answered (usually a few
+	// ms) instead of always waiting the full time. Broadcast: collect for 1.2 s.
+	const int resend_ms[] = { 0, 300, 700 };
+	const int budget_ms = broadcast ? 1200 : 1000;
+	int sent = 0;
+	for(int t = 0; t < budget_ms; t += 10)
 	{
-		chiaki_discovery_send(&discovery, &packet, (struct sockaddr *)&addr, sizeof(addr));
-		struct timespec ts = { 0, 500 * 1000 * 1000 };
+		if(sent < 3 && t >= resend_ms[sent])
+		{
+			chiaki_discovery_send(&discovery, &packet, (struct sockaddr *)&addr, sizeof(addr));
+			sent++;
+		}
+		if(!broadcast)
+		{
+			pthread_mutex_lock(&g_disc_mutex);
+			int n = g_seen_count;
+			pthread_mutex_unlock(&g_disc_mutex);
+			if(n > 0)
+				break;
+		}
+		struct timespec ts = { 0, 10 * 1000 * 1000 };
 		nanosleep(&ts, NULL);
 	}
-	struct timespec ts = { 0, 500 * 1000 * 1000 };
-	nanosleep(&ts, NULL);
 	chiaki_discovery_thread_stop(&thread);
 	pthread_mutex_lock(&g_disc_mutex);
 	int found = g_seen_count;

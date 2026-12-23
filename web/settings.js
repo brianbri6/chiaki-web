@@ -307,7 +307,7 @@ export function renderSettings({ s, root, tabsEl, api, hooks }) {
   }
   hooks.rerender = draw;
   draw();
-  return { show: (t) => { current = t; draw(); } };
+  return { show: (t) => { current = t; draw(); }, current: () => current };
 }
 
 export { h };

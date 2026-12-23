@@ -192,14 +192,24 @@ function runWebd(cfg, args, timeout = 6000) {
     });
   });
 }
+// Console status lookups: requests that arrive together share one lookup, and
+// a result is reused for 1.5 s (opening the menu asks for the same thing twice).
+const discCache = new Map(); // key -> { at, promise }
+function cachedLookup(key, run, ttl = 1500) {
+  const e = discCache.get(key);
+  if (e && (e.pending || Date.now() - e.at < ttl)) return e.promise;
+  const entry = { at: 0, pending: true };
+  entry.promise = run().finally(() => { entry.pending = false; entry.at = Date.now(); });
+  discCache.set(key, entry);
+  return entry.promise;
+}
+function forgetLookup(host) { discCache.delete(`one:${host}`); discCache.delete('all'); }
 async function discoverOne(cfg, host) {
   if (!host) return { state: 'unknown' };
-  const r = await runWebd(cfg, ['discover', '--host', host]);
-  return r[0] || { state: 'unknown' };
+  return cachedLookup(`one:${host}`, async () => (await runWebd(cfg, ['discover', '--host', host]))[0] || { state: 'unknown' });
 }
 async function discoverAll(cfg) {
-  const found = await runWebd(cfg, ['discover', '--broadcast']);
-  return found.filter((h) => h.host);
+  return cachedLookup('all', async () => (await runWebd(cfg, ['discover', '--broadcast'])).filter((h) => h.host));
 }
 function macFromHostId(id) { return String(id || '').toLowerCase().replace(/[^0-9a-f]/g, ''); }
 
@@ -231,15 +241,32 @@ const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
 };
+// Web files: kept in memory with an ETag (content hash). The browser still
+// checks each load ("no-cache"), but an unchanged file costs a 304 with no body
+// instead of a full download. Files change only on reinstall (server restart);
+// the mtime check also picks up edits made in place.
+const staticCache = new Map(); // file -> { mtimeMs, etag, data }
 function serveStatic(req, res) {
   let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
   if (p === '/') p = '/index.html';
   const file = path.normalize(path.join(WEB_ROOT, p));
   if (!file.startsWith(WEB_ROOT + path.sep)) { res.writeHead(403); return res.end(); }
-  fs.readFile(file, (err, data) => {
-    if (err) { res.writeHead(404); return res.end('not found'); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-    res.end(data);
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) { res.writeHead(404); return res.end('not found'); }
+    let e = staticCache.get(file);
+    const send = () => {
+      const headers = { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ETag: e.etag };
+      if (req.headers['if-none-match'] === e.etag) { res.writeHead(304, headers); return res.end(); }
+      res.writeHead(200, headers);
+      res.end(e.data);
+    };
+    if (e && e.mtimeMs === st.mtimeMs) return send();
+    fs.readFile(file, (err2, data) => {
+      if (err2) { res.writeHead(404); return res.end('not found'); }
+      e = { mtimeMs: st.mtimeMs, data, etag: `"${crypto.createHash('sha1').update(data).digest('base64url').slice(0, 16)}"` };
+      staticCache.set(file, e);
+      send();
+    });
   });
 }
 
@@ -296,7 +323,7 @@ async function handleApi(req, res, url, cfg) {
   if (p === '/api/consoles' && m === 'GET') {
     const states = await Promise.all(cfg.consoles.map((c) => discoverOne(cfg, c.host)));
     return sendJson(res, 200, {
-      ok: true, network: networkOf(req), busy: active ? active.consoleId : null, hidden: cfg.hidden || [],
+      ok: true, network: networkOf(req), busy: active && !active.ending ? active.consoleId : null, hidden: cfg.hidden || [],
       consoles: cfg.consoles.map((c, i) => ({ ...publicConsole(c), state: states[i].state || 'unknown', app: states[i].app || '' })),
     });
   }
@@ -324,6 +351,7 @@ async function handleApi(req, res, url, cfg) {
     if (cm[2] && m === 'POST') {
       if (!con.host) return sendJson(res, 400, { ok: false, error: 'Console has no IP set' });
       const r = await runWebd(cfg, ['wake', '--host', con.host, '--regist-key', con.regist_key]);
+      forgetLookup(con.host); // its state is about to change
       return sendJson(res, 200, r[0] || { ok: false });
     }
     if (m === 'PATCH') {
@@ -502,7 +530,18 @@ function frame(type, payload) {
   return Buffer.concat([head, payload]);
 }
 
-function startSession(ws, params) {
+// A session the browser has already left (Disconnect / Rest mode) is still
+// telling the PS5 goodbye. A new stream waits for that (up to 4 s) rather than
+// killing it half-way, which would leave the PS5 briefly refusing the new one.
+async function startSession(ws, params) {
+  if (active?.ending && active.proc.exitCode === null) {
+    const old = active.proc;
+    await new Promise((r) => { old.once('exit', r); setTimeout(r, 4000); });
+    if (ws.readyState !== ws.OPEN) return; // the browser gave up meanwhile
+  }
+  startSessionNow(ws, params);
+}
+function startSessionNow(ws, params) {
   const cfg = loadConfig();
   const con = cfg.consoles.find((c) => c.id === params.console) || cfg.consoles[0];
   if (!con || !con.host) {
@@ -601,6 +640,7 @@ function startSession(ws, params) {
     const out = { cmd: msg.cmd };
     if (msg.cmd === 'pin') out.pin = String(msg.pin || '').replace(/\D/g, '').slice(0, 8);
     if (msg.cmd === 'mic') out.on = msg.on === true;
+    if (msg.cmd === 'stop' || msg.cmd === 'sleep') sess.ending = true; // the browser has already left
     toWebd(IN_COMMAND, Buffer.from(JSON.stringify(out)));
   });
   ws.on('close', () => {
