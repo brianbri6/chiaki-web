@@ -20,9 +20,13 @@ const DPAD_DEADZONE = 0.3;
 const PRESS_MAX_MOVE = 32, SHORT_PRESS_MS = 200, HOLD_DELAY_MS = 500;
 
 const svg = (name) => ART[name] || '';
-// Share / Options: Android's drawables are 16x32 dp pills with a cut-out "S" / "O"
-// that disappear over bright games, so these two are drawn larger, with a label.
-const pill = (text, on) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 68 32"><rect x="1" y="1" width="66" height="30" rx="15" fill="${on ? 'rgba(255,255,255,.75)' : 'rgba(0,0,0,.5)'}" stroke="rgba(255,255,255,.75)" stroke-width="1.5"/><text x="34" y="20.2" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11.5" font-weight="700" fill="${on ? '#000' : '#fff'}">${text}</text></svg>`;
+// Share / Options: Android's drawables are tiny 16x32 dp pills with an "S" / "O".
+// Same look as the other buttons (see-through fill, cut-out lettering, same idle /
+// pressed colours), but wide enough for the full label.
+const pill = (text, on) => {
+  const id = `tc-cut-${text}-${on ? 1 : 0}`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 68 32"><mask id="${id}"><rect width="68" height="32" fill="#fff"/><text x="34" y="20.2" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11.5" font-weight="600" fill="#000">${text}</text></mask><rect width="68" height="32" rx="16" fill="${on ? 'rgba(255,255,255,0.533)' : 'rgba(255,255,255,0.133)'}" mask="url(#${id})"/></svg>`;
+};
 const buttonArt = (b, on) => (b.label ? pill(b.label, on) : svg(b.art + (on ? '_pressed' : '')));
 const haptic = () => { try { navigator.vibrate?.(10); } catch {} };
 
