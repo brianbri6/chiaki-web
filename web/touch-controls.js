@@ -20,6 +20,10 @@ const DPAD_DEADZONE = 0.3;
 const PRESS_MAX_MOVE = 32, SHORT_PRESS_MS = 200, HOLD_DELAY_MS = 500;
 
 const svg = (name) => ART[name] || '';
+// Share / Options: Android's drawables are 16x32 dp pills with a cut-out "S" / "O"
+// that disappear over bright games, so these two are drawn larger, with a label.
+const pill = (text, on) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 68 32"><rect x="1" y="1" width="66" height="30" rx="15" fill="${on ? 'rgba(255,255,255,.75)' : 'rgba(0,0,0,.5)'}" stroke="rgba(255,255,255,.75)" stroke-width="1.5"/><text x="34" y="20.2" text-anchor="middle" font-family="system-ui,sans-serif" font-size="11.5" font-weight="700" fill="${on ? '#000' : '#fff'}">${text}</text></svg>`;
+const buttonArt = (b, on) => (b.label ? pill(b.label, on) : svg(b.art + (on ? '_pressed' : '')));
 const haptic = () => { try { navigator.vibrate?.(10); } catch {} };
 
 // Each element: id, art (idle / pressed), CSS box (dp) and inner padding (dp), chiaki button bit
@@ -27,10 +31,10 @@ const haptic = () => { try { navigator.vibrate?.(10); } catch {} };
 const BUTTONS = [
   { id: 'l2', bit: 'L2', art: 'button_l2', box: { left: 0, top: 0, w: 88, h: 80 }, pad: [8, 8, 8, 16] },
   { id: 'l1', bit: BTN.L1, art: 'button_l1', box: { left: 40, top: 32, w: 80, h: 80 }, pad: [8, 8, 8, 8] },
-  { id: 'share', bit: BTN.SHARE, art: 'button_share', box: { left: 120, top: 0, w: 48, h: 48 }, pad: [8, 8, 8, 8] },
+  { id: 'share', bit: BTN.SHARE, label: 'SHARE', box: { left: 124, top: 48, w: 72, h: 48 }, pad: [8, 2, 8, 2] },
   { id: 'r2', bit: 'R2', art: 'button_r2', box: { right: 0, top: 0, w: 88, h: 80 }, pad: [8, 16, 8, 8] },
   { id: 'r1', bit: BTN.R1, art: 'button_r1', box: { right: 40, top: 32, w: 80, h: 80 }, pad: [8, 8, 8, 8] },
-  { id: 'options', bit: BTN.OPTIONS, art: 'button_options', box: { right: 120, top: 0, w: 48, h: 48 }, pad: [8, 8, 8, 8] },
+  { id: 'options', bit: BTN.OPTIONS, label: 'OPTIONS', box: { right: 124, top: 48, w: 72, h: 48 }, pad: [8, 2, 8, 2] },
   { id: 'l3', bit: BTN.L3, art: 'button_l3', box: { left: 0, bottom: 0, w: 64, h: 64 }, pad: [0, 0, 0, 0] },
   { id: 'r3', bit: BTN.R3, art: 'button_r3', box: { right: 0, bottom: 0, w: 64, h: 64 }, pad: [0, 0, 0, 0] },
   { id: 'ps', bit: BTN.PS, art: 'button_home', box: { centerX: true, bottom: 0, w: 48, h: 48 }, pad: [8, 8, 8, 8] },
@@ -95,7 +99,7 @@ export class TouchControls {
     if (this.mode === 'touchpad') {
       add('touchpad', `<div class="tc-art idle">${svg('touchpad')}</div><div class="tc-art pressed">${svg('touchpad_pressed')}</div>`, 'tc-touchpad');
     } else {
-      for (const b of BUTTONS) add(b.id, `<div class="tc-art idle">${svg(b.art)}</div><div class="tc-art pressed">${svg(b.art + '_pressed')}</div>`, 'tc-button');
+      for (const b of BUTTONS) add(b.id, `<div class="tc-art idle">${buttonArt(b, false)}</div><div class="tc-art pressed">${buttonArt(b, true)}</div>`, 'tc-button');
       for (const b of FACE) add(b.id, `<div class="tc-art idle">${svg(b.art)}</div><div class="tc-art pressed">${svg(b.art + '_pressed')}</div>`, 'tc-button');
       add('dpad', `<div class="tc-art dpad-idle">${svg('dpad_idle')}</div><div class="tc-art dpad-straight">${svg('dpad_left')}</div><div class="tc-art dpad-diag">${svg('dpad_left_up')}</div>`, 'tc-dpad');
       add('touchpad', `<div class="tc-art idle">${svg('touchpad')}</div><div class="tc-art pressed">${svg('touchpad_pressed')}</div>`, 'tc-touchpad');
@@ -145,6 +149,15 @@ export class TouchControls {
     const tw = Math.min(300, W), th = tw * TOUCHPAD_H / TOUCHPAD_W;
     rect('touchpad', (W - tw) / 2, 32, tw, th);
     setPad(this.els.touchpad, [0, 0, 0, 0]);
+    // Share / Options sit between L1 / R1 and the touchpad; where that gap is too
+    // narrow (portrait, very small phones) they go just below the touchpad
+    const gap = (W - tw) / 2 - 124 - 4;
+    if (gap < 72) {
+      const below = gap < 54;
+      const w = below ? 72 : gap, y = below ? 32 + th + 4 : 48;
+      rect('share', below ? W / 2 - 8 - w : 124, y, w, 48);
+      rect('options', below ? W / 2 + 8 : W - 124 - w, y, w, 48);
+    }
     // sticks: left half below the dpad, right half below the face buttons (whole region is touchable)
     this.stickRegions = {
       left: { x: 0, y: dy + 160, w: W / 2, h: H - (dy + 160) },
